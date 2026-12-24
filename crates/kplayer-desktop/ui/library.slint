@@ -1,0 +1,430 @@
+import { ListView, LineEdit, Button, Spinner } from "std-widgets.slint";
+
+export struct Card {
+    id: string,
+    title: string,
+    subtitle: string,
+    image: image,
+    progress: float,
+    played: bool,
+}
+
+export struct CardRow {
+    title: string,
+    cards: [Card],
+    // Landscape pictures (episodes, libraries) instead of posters.
+    wide: bool,
+    // The block at the top of a page.
+    header: bool,
+}
+
+export enum HeaderKind { title, hero }
+
+export struct Header {
+    kind: HeaderKind,
+    title: string,
+    meta: string,
+    overview: string,
+    image: image,
+    play-text: string,
+    play-id: string,
+    can-restart: bool,
+    // Only for what the home page suggests: the reason, and the page that tells more.
+    why: string,
+    more-id: string,
+}
+
+export enum LinkIcon { home, film, tv, folder, youtube }
+
+// An entry of the bar on the left.
+export struct Link {
+    id: string,
+    title: string,
+    icon: LinkIcon,
+    current: bool,
+}
+
+export enum Screen { browse, connect, login }
+
+export global Library {
+    in property <Screen> screen: Screen.browse;
+    in property <bool> busy;
+    in property <string> status;
+    in property <string> server-url;
+    in property <string> server-name;
+    in property <string> user-name;
+    in property <string> code;
+
+    in property <string> page-title;
+    in property <bool> can-go-back;
+    in property <[CardRow]> rows;
+    in property <Header> header;
+    in-out property <length> scroll;
+    in property <[Link]> links;
+    in property <bool> signed-in;
+    // The site of YouTube is on screen, below the bar.
+    in property <bool> web;
+    // Nothing to show yet: the ways to begin are offered instead.
+    in property <bool> welcome;
+
+    callback connect(string);
+    callback change-server();
+    callback sign-in(string, string);
+    callback sign-out();
+    callback go(string);
+    callback web-step(bool);
+    callback begin-sign-in();
+    callback back();
+    callback refresh();
+    callback search(string);
+    callback open(string);
+    callback play(string, bool);
+    callback need-image(string);
+    callback open-file();
+}
+
+component Action inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    callback clicked <=> touch.clicked;
+    height: 36px;
+    horizontal-stretch: 0;
+    border-radius: 6px;
+    background: root.primary ? (touch.has-hover ? #6bb2ff : #4da3ff) : (touch.has-hover ? #ffffff30 : #ffffff14);
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { touch.clicked(); }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        Text { text: root.text; color: root.primary ? black : white; font-size: 14px; vertical-alignment: center; }
+    }
+    touch := TouchArea { mouse-cursor: pointer; }
+}
+
+component CardView {
+    in property <Card> card;
+    in property <bool> wide;
+    property <length> picture-height: root.wide ? 144px : 240px;
+    width: root.wide ? 256px : 160px;
+    height: root.picture-height + 48px;
+    accessible-role: button;
+    accessible-label: card.title;
+    accessible-action-default => { touch.clicked(); }
+
+    // Pictures are fetched only for cards that come into existence, i.e. are scrolled to.
+    property <string> id: card.id;
+    init => { Library.need-image(root.id); }
+    changed id => { Library.need-image(root.id); }
+
+    picture := Rectangle {
+        y: 0;
+        height: root.picture-height;
+        border-radius: 8px;
+        clip: true;
+        background: #1f242e;
+        Text { text: card.title; color: #ffffff60; width: parent.width - 16px; wrap: word-wrap; horizontal-alignment: center; }
+        Image { width: 100%; height: 100%; source: card.image; image-fit: cover; }
+        if touch.has-hover: Rectangle { background: #ffffff20; }
+        if card.played: Rectangle {
+            x: parent.width - 32px; y: 8px; width: 24px; height: 24px; border-radius: 12px; background: #2ea043;
+            Text { text: "✓"; color: white; }
+        }
+        if card.progress > 0: Rectangle {
+            y: parent.height - 5px; height: 5px; background: #000000a0;
+            Rectangle { x: 0; width: parent.width * card.progress; background: #4da3ff; }
+        }
+    }
+    Text { x: 0; y: root.picture-height + 6px; width: 100%; text: card.title; color: white; font-size: 13px; overflow: elide; }
+    Text { x: 0; y: root.picture-height + 25px; width: 100%; text: card.subtitle; color: #ffffff90; font-size: 12px; overflow: elide; }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { Library.open(card.id); } }
+}
+
+// What the home page suggests first.
+component HeroView inherits Rectangle {
+    height: 400px;
+    clip: true;
+    Image { width: 100%; height: 100%; source: Library.header.image; image-fit: cover; vertical-alignment: top; }
+    Rectangle { background: @linear-gradient(90deg, #0e1015f0 0%, #0e1015b0 40%, #0e101500 80%); }
+    Rectangle { background: @linear-gradient(180deg, #0e101500 45%, #0e1015 100%); }
+    VerticalLayout {
+        x: 0;
+        width: Math.min(root.width, 640px);
+        padding: 24px;
+        padding-bottom: 28px;
+        spacing: 10px;
+        alignment: end;
+        Text { text: Library.header.why; color: #8cc4ff; font-size: 14px; font-weight: 600; }
+        Text { text: Library.header.title; color: white; font-size: 38px; font-weight: 700; wrap: word-wrap; overflow: elide; max-height: 104px; }
+        if Library.header.meta != "": Text { text: Library.header.meta; color: #ffffffc0; font-size: 14px; overflow: elide; }
+        if Library.header.overview != "": Text { text: Library.header.overview; color: #ffffffc0; font-size: 14px; wrap: word-wrap; overflow: elide; max-height: 60px; }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            padding-top: 6px;
+            Action { primary: true; text: Library.header.play-text; clicked => { Library.play(Library.header.play-id, false); } }
+            if Library.header.can-restart: Action { text: "Από την αρχή"; clicked => { Library.play(Library.header.play-id, true); } }
+            if Library.header.more-id != "": Action { text: "Περισσότερα"; clicked => { Library.open(Library.header.more-id); } }
+        }
+    }
+}
+
+component HeaderView inherits HorizontalLayout {
+    padding: 24px;
+    spacing: 24px;
+    VerticalLayout {
+        alignment: start;
+        Rectangle {
+            width: 200px; height: 300px; border-radius: 8px; clip: true; background: #1f242e;
+            Image { width: 100%; height: 100%; source: Library.header.image; image-fit: cover; }
+        }
+    }
+    VerticalLayout {
+        alignment: start;
+        spacing: 12px;
+        horizontal-stretch: 1;
+        Text { text: Library.header.title; color: white; font-size: 28px; font-weight: 600; wrap: word-wrap; }
+        Text { text: Library.header.meta; color: #ffffffa0; font-size: 14px; }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            if Library.header.play-id != "": Action {
+                primary: true;
+                text: Library.header.play-text;
+                clicked => { Library.play(Library.header.play-id, false); }
+            }
+            if Library.header.can-restart: Action {
+                text: "Από την αρχή";
+                clicked => { Library.play(Library.header.play-id, true); }
+            }
+        }
+        Text { text: Library.header.overview; color: #ffffffd0; font-size: 14px; wrap: word-wrap; }
+    }
+}
+
+component RowView inherits VerticalLayout {
+    in property <CardRow> data;
+    property <length> card-height: root.data.wide ? 192px : 288px;
+    property <bool> overflows: cards.preferred-width > strip.width;
+    if data.header && Library.header.kind == HeaderKind.title: HeaderView { }
+    if data.header && Library.header.kind == HeaderKind.hero: HeroView { }
+    if !data.header && data.title != "": HorizontalLayout {
+        height: 44px;
+        padding-left: 24px;
+        padding-right: 24px;
+        spacing: 6px;
+        Text { text: data.title; color: white; font-size: 18px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+        if root.overflows: VerticalLayout { alignment: center; Action { text: "‹"; clicked => { strip.move(0.8); } } }
+        if root.overflows: VerticalLayout { alignment: center; Action { text: "›"; clicked => { strip.move(-0.8); } } }
+    }
+    strip := Flickable {
+        height: data.header ? 0px : root.card-height + 12px;
+        content-width: Math.max(self.width, cards.preferred-width);
+        content-height: self.height;
+        interactive: false;
+        function move(pages: float) {
+            self.content-x = Math.clamp(self.content-x + self.width * pages, self.width - self.content-width, 0px);
+        }
+        animate content-x { duration: 200ms; easing: ease-out; }
+        cards := HorizontalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            spacing: 16px;
+            alignment: start;
+            for card in data.cards: CardView { card: card; wide: data.wide; }
+        }
+    }
+}
+
+component Panel inherits Rectangle {
+    width: 420px;
+    height: content.preferred-height;
+    border-radius: 12px;
+    background: #1b1f27;
+    content := VerticalLayout {
+        padding: 28px;
+        spacing: 12px;
+        @children
+    }
+}
+
+component Line inherits Text { color: #ffffffc0; font-size: 14px; wrap: word-wrap; }
+
+component SideLink inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <bool> current;
+    in property <bool> narrow;
+    callback clicked <=> touch.clicked;
+    height: 40px;
+    border-radius: 8px;
+    background: root.current ? #4da3ff28 : touch.has-hover ? #ffffff14 : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { touch.clicked(); }
+    Image { x: 12px; width: 20px; height: 20px; source: root.icon; colorize: root.current ? #8cc4ff : #ffffffc0; }
+    if !root.narrow: Text {
+        x: 44px; width: parent.width - 52px;
+        text: root.text; color: root.current ? white : #ffffffc0; font-size: 14px; overflow: elide;
+    }
+    touch := TouchArea { mouse-cursor: pointer; }
+}
+
+component SideBar inherits Rectangle {
+    in property <bool> narrow;
+    background: #14171e;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 4px;
+        Text {
+            height: 44px;
+            text: root.narrow ? "k" : "kplayer";
+            color: white; font-size: 20px; font-weight: 700;
+            vertical-alignment: center;
+            horizontal-alignment: root.narrow ? center : left;
+        }
+        // Many libraries or a low window: this part gives way, not the buttons below it.
+        Flickable {
+            vertical-stretch: 1;
+            min-height: 40px;
+            content-height: links.preferred-height;
+            links := VerticalLayout {
+                spacing: 4px;
+                alignment: start;
+                for link in Library.links: SideLink {
+                    narrow: root.narrow;
+                    text: link.title;
+                    current: link.current && Library.screen == Screen.browse;
+                    icon: link.icon == LinkIcon.home ? @image-url("icons/home.svg")
+                        : link.icon == LinkIcon.film ? @image-url("icons/film.svg")
+                        : link.icon == LinkIcon.tv ? @image-url("icons/tv.svg")
+                        : link.icon == LinkIcon.youtube ? @image-url("icons/youtube.svg")
+                        : @image-url("icons/folder.svg");
+                    clicked => { Library.go(link.id); }
+                }
+            }
+        }
+        SideLink { narrow: root.narrow; icon: @image-url("icons/open.svg"); text: "Άνοιγμα αρχείου"; clicked => { Library.open-file(); } }
+        if Library.signed-in: SideLink { narrow: root.narrow; icon: @image-url("icons/leave.svg"); text: "Αποσύνδεση"; clicked => { Library.sign-out(); } }
+        if !Library.signed-in: SideLink {
+            narrow: root.narrow; icon: @image-url("icons/server.svg"); text: "Σύνδεση Jellyfin"; current: Library.screen != Screen.browse;
+            clicked => { Library.begin-sign-in(); }
+        }
+    }
+}
+
+// One of the ways to begin, when there is nothing to show yet.
+component Tile inherits Rectangle {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> text;
+    callback clicked <=> touch.clicked;
+    width: 210px;
+    height: 170px;
+    border-radius: 12px;
+    background: touch.has-hover ? #262c38 : #1a1e27;
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-action-default => { touch.clicked(); }
+    VerticalLayout {
+        padding: 20px;
+        spacing: 8px;
+        alignment: start;
+        HorizontalLayout { alignment: start; Image { width: 32px; height: 32px; source: root.icon; colorize: #8cc4ff; } }
+        Text { text: root.title; color: white; font-size: 17px; font-weight: 600; }
+        Text { text: root.text; color: #ffffffa0; font-size: 13px; wrap: word-wrap; }
+    }
+    touch := TouchArea { mouse-cursor: pointer; }
+}
+
+component Welcome inherits VerticalLayout {
+    alignment: center;
+    spacing: 24px;
+    Text { text: "Τι θα δούμε;"; color: white; font-size: 32px; font-weight: 700; horizontal-alignment: center; }
+    HorizontalLayout {
+        alignment: center;
+        spacing: 16px;
+        Tile { icon: @image-url("icons/server.svg"); title: "Jellyfin"; text: "Ταινίες και σειρές από τον server σου."; clicked => { Library.begin-sign-in(); } }
+        Tile { icon: @image-url("icons/youtube.svg"); title: "YouTube"; text: "Η κανονική σελίδα, με ή χωρίς λογαριασμό."; clicked => { Library.go("web"); } }
+        Tile { icon: @image-url("icons/open.svg"); title: "Αρχείο"; text: "Βίντεο από τον υπολογιστή. Μπορείς και να το σύρεις εδώ."; clicked => { Library.open-file(); } }
+    }
+}
+
+export component LibraryView inherits Rectangle {
+    // These sizes and the ones of the cards must match columns_for in app.rs.
+    property <bool> narrow: self.width < 900px;
+    background: #0e1015;
+
+    HorizontalLayout {
+        SideBar { width: root.narrow ? 68px : 216px; narrow: root.narrow; }
+        Rectangle {
+            horizontal-stretch: 1;
+            clip: true;
+
+    if Library.screen == Screen.connect: Panel {
+        Text { text: "Σύνδεση στο Jellyfin"; color: white; font-size: 22px; font-weight: 600; }
+        Line { text: "Διεύθυνση του server, π.χ. 192.168.1.10:8096"; }
+        address := LineEdit { text: Library.server-url; enabled: !Library.busy; accepted(t) => { Library.connect(t); } }
+        if Library.status != "": Line { text: Library.status; color: #ff9b9b; }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Action { primary: true; text: Library.busy ? "Σύνδεση…" : "Σύνδεση"; clicked => { if (!Library.busy) { Library.connect(address.text); } } }
+        }
+    }
+
+    if Library.screen == Screen.login: Panel {
+        Text { text: Library.server-name; color: white; font-size: 22px; font-weight: 600; overflow: elide; }
+        if Library.code != "": VerticalLayout {
+            spacing: 8px;
+            Line { text: "Quick Connect: άνοιξε το Jellyfin όπου είσαι ήδη συνδεδεμένος, πήγαινε στο προφίλ σου → Quick Connect και γράψε:"; }
+            Text { text: Library.code; color: #4da3ff; font-size: 40px; font-weight: 700; letter-spacing: 6px; horizontal-alignment: center; }
+        }
+        Line { text: Library.code != "" ? "ή με όνομα και κωδικό:" : "Όνομα και κωδικός:"; }
+        user := LineEdit { placeholder-text: "Όνομα χρήστη"; enabled: !Library.busy; accepted => { pass.focus(); } }
+        pass := LineEdit { placeholder-text: "Κωδικός"; input-type: password; enabled: !Library.busy; accepted => { Library.sign-in(user.text, pass.text); } }
+        if Library.status != "": Line { text: Library.status; color: #ff9b9b; }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Action { primary: true; text: Library.busy ? "Σύνδεση…" : "Σύνδεση"; clicked => { if (!Library.busy) { Library.sign-in(user.text, pass.text); } } }
+            Action { text: "Άλλος server"; clicked => { Library.change-server(); } }
+        }
+    }
+
+    if Library.screen == Screen.browse: VerticalLayout {
+        Rectangle {
+            height: 60px;
+            HorizontalLayout {
+                padding: 12px;
+                padding-left: 24px;
+                padding-right: 24px;
+                spacing: 12px;
+                if Library.web: Action { text: "←"; accessible-label: "Προηγούμενη σελίδα"; clicked => { Library.web-step(false); } }
+                if Library.web: Action { text: "→"; accessible-label: "Επόμενη σελίδα"; clicked => { Library.web-step(true); } }
+                if Library.web: Action { text: "Ανανέωση"; clicked => { Library.refresh(); } }
+                if Library.can-go-back && !Library.web: Action { text: "← Πίσω"; clicked => { Library.back(); } }
+                Text { text: Library.page-title; color: white; font-size: 18px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 60px; }
+                if Library.busy: Spinner { width: 36px; indeterminate: true; }
+                if !Library.web && Library.signed-in: LineEdit { width: 300px; placeholder-text: "Αναζήτηση"; accepted(t) => { Library.search(t); } }
+            }
+        }
+        if Library.web && Library.status == "": Text { text: "Ανοίγει το YouTube…"; color: #ffffffa0; font-size: 15px; horizontal-alignment: center; vertical-alignment: center; vertical-stretch: 1; }
+        if Library.status != "": Rectangle {
+            height: 48px;
+            HorizontalLayout {
+                padding-left: 24px; padding-right: 24px; padding-top: 6px; padding-bottom: 6px; spacing: 12px;
+                Text { text: Library.status; color: #ffffffc0; font-size: 14px; vertical-alignment: center; overflow: elide; }
+                Action { text: "Ανανέωση"; clicked => { Library.refresh(); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+        if Library.welcome: Welcome { vertical-stretch: 1; }
+        if !Library.welcome && !Library.web: list := ListView {
+            content-y <=> Library.scroll;
+            for row in Library.rows: RowView { data: row; width: list.visible-width; }
+        }
+    }
+        }
+    }
+}

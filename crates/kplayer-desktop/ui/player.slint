@@ -1,0 +1,471 @@
+import { ListView, LineEdit } from "std-widgets.slint";
+import { Library, LibraryView, Card, CardRow, Header, HeaderKind, Link, LinkIcon, Screen } from "library.slint";
+export { Library, Card, CardRow, Header, HeaderKind, Link, LinkIcon, Screen }
+
+export enum MenuKind { none, audio, subtitles, speed, chapters }
+
+// What the user has to give before a translation can start.
+export enum Ask { none, key, model }
+
+export struct MenuRow {
+    text: string,
+    id: string,
+    checked: bool,
+}
+
+export global Player {
+    in property <bool> paused: true;
+    in property <bool> has-file: false;
+    in property <float> position: 0;
+    in property <float> duration: 0;
+    in property <string> time-text: "0:00 / 0:00";
+    in property <string> title: "";
+    in-out property <string> message: "";
+    in property <string> sub-delay-text: "0.0s";
+    in property <string> audio-text: "-";
+    in property <string> sub-text: "-";
+    in property <float> volume: 100;
+    in property <bool> muted;
+    in property <string> speed-text: "1×";
+    in property <string> sub-scale-text: "100%";
+    in property <bool> has-chapters;
+    // Where chapters begin, as fractions of the duration.
+    in property <[float]> marks;
+
+    // The next episode, if there is one, and the seconds until it starts by itself.
+    in property <string> next-title;
+    in property <int> countdown;
+
+    // The place under the mouse on the seek bar, from 0 to 1; below zero when there is none.
+    in-out property <float> hover-at: -1;
+    in property <string> hover-text;
+    in property <bool> has-preview;
+    // A sheet of many pictures, and the part of it to show.
+    in property <image> preview;
+    in property <int> preview-x;
+    in property <int> preview-y;
+    in property <int> preview-width: 16;
+    in property <int> preview-height: 9;
+
+    // What the translation of the subtitles is doing; empty when it does nothing.
+    in property <string> translation-status;
+    in-out property <Ask> ask: Ask.none;
+    in property <bool> has-key;
+    in property <string> gemini-model;
+
+    in-out property <MenuKind> menu: MenuKind.none;
+    in property <[MenuRow]> menu-rows;
+    // The list that menu-rows belongs to; they are filled in a moment after it opens.
+    in property <MenuKind> rows-for: MenuKind.none;
+
+    callback open();
+    callback toggle-pause();
+    callback seek-to(float);
+    callback seek-by(float);
+    callback set-volume(float);
+    callback toggle-mute();
+    callback pick(MenuKind, string);
+    callback play-next();
+    // With the local model, or else with Gemini.
+    callback translate(bool);
+    callback open-settings();
+    callback save-key(string, string);
+    callback forget-key();
+    callback fetch-model();
+    callback stop-translating();
+    callback hover(float);
+    callback step-speed(bool);
+    callback step-chapter(bool);
+    callback shift-subs(float);
+    callback scale-subs(float);
+    callback toggle-fullscreen();
+    // Leaves full screen first, then the video.
+    callback escape();
+    callback stop();
+}
+
+component Keys inherits FocusScope {
+    key-pressed(event) => {
+        if (!Player.has-file) { return reject; }
+        // The keys belong to what is being typed.
+        if (Player.ask != Ask.none) {
+            if (event.text == Key.Escape) { Player.ask = Ask.none; self.focus(); }
+            return accept;
+        }
+        if (event.text == " ") { Player.toggle-pause(); return accept; }
+        if (event.text == Key.LeftArrow) { Player.seek-by(-10); return accept; }
+        if (event.text == Key.RightArrow) { Player.seek-by(10); return accept; }
+        if (event.text == Key.UpArrow) { Player.set-volume(Math.min(100, Player.volume + 5)); return accept; }
+        if (event.text == Key.DownArrow) { Player.set-volume(Math.max(0, Player.volume - 5)); return accept; }
+        if (event.text == Key.Escape) {
+            if (Player.menu != MenuKind.none) { Player.menu = MenuKind.none; } else { Player.escape(); }
+            return accept;
+        }
+        if (event.text == Key.PageUp) { Player.step-chapter(false); return accept; }
+        if (event.text == Key.PageDown) { Player.step-chapter(true); return accept; }
+        if (event.text == Key.Home) { Player.seek-to(0); return accept; }
+        if (event.text == "[") { Player.step-speed(false); return accept; }
+        if (event.text == "]") { Player.step-speed(true); return accept; }
+        if (event.text == "n" || event.text == "N" || event.text == "ν" || event.text == "Ν") { Player.play-next(); return accept; }
+        // The same keys while the keyboard writes Greek, or with Caps Lock on.
+        if (event.text == "f" || event.text == "F" || event.text == "φ" || event.text == "Φ") { Player.toggle-fullscreen(); return accept; }
+        if (event.text == "m" || event.text == "M" || event.text == "μ" || event.text == "Μ") { Player.toggle-mute(); return accept; }
+        if (event.text == "z" || event.text == "Z" || event.text == "ζ" || event.text == "Ζ") { Player.shift-subs(-0.1); return accept; }
+        if (event.text == "x" || event.text == "X" || event.text == "χ" || event.text == "Χ") { Player.shift-subs(0.1); return accept; }
+        reject
+    }
+}
+
+component Btn inherits Rectangle {
+    in property <string> text;
+    callback clicked <=> touch.clicked;
+    height: 36px;
+    min-width: 36px;
+    border-radius: 6px;
+    background: touch.has-hover ? #ffffff30 : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { touch.clicked(); }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Text { text: root.text; color: white; font-size: 14px; vertical-alignment: center; horizontal-alignment: center; }
+    }
+    touch := TouchArea { mouse-cursor: pointer; }
+}
+
+component Bar inherits Rectangle {
+    in property <float> fraction;
+    in property <[float]> marks;
+    callback picked(float);
+    out property <float> hover-at: touch.has-hover ? Math.clamp(touch.mouse-x / root.width, 0, 1) : -1;
+    property <float> shown: touch.pressed ? Math.clamp(touch.mouse-x / root.width, 0, 1) : root.fraction;
+    height: 20px;
+    Rectangle { y: 8px; height: 4px; border-radius: 2px; background: #ffffff40; }
+    Rectangle { x: 0; y: 8px; height: 4px; border-radius: 2px; width: parent.width * root.shown; background: #4da3ff; }
+    for mark in root.marks: Rectangle { x: parent.width * mark - 1px; y: 6px; width: 2px; height: 8px; background: #ffffffc0; }
+    Rectangle { x: parent.width * root.shown - 7px; y: 3px; width: 14px; height: 14px; border-radius: 7px; background: white; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(Math.clamp(self.mouse-x / root.width, 0, 1)); }
+    }
+}
+
+// A button that opens one of the lists.
+component MenuBtn inherits Btn {
+    in property <MenuKind> kind;
+    clicked => { Player.menu = Player.menu == root.kind ? MenuKind.none : root.kind; }
+}
+
+component Stepper inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    callback step(int);
+    padding-left: 12px;
+    Text { text: root.label; color: #ffffffb0; font-size: 14px; vertical-alignment: center; horizontal-stretch: 1; }
+    Btn { text: "−"; accessible-label: root.label + " −"; clicked => { root.step(-1); } }
+    Text { text: root.value; color: white; font-size: 14px; width: 56px; vertical-alignment: center; horizontal-alignment: center; }
+    Btn { text: "+"; accessible-label: root.label + " +"; clicked => { root.step(1); } }
+}
+
+component MenuPanel inherits Rectangle {
+    in property <length> room;
+    callback settings();
+    property <length> extra: Player.menu == MenuKind.subtitles ? 126px : 0px;
+    width: 320px;
+    height: Math.min(Player.menu-rows.length * 34px + root.extra + 12px, root.room);
+    border-radius: 8px;
+    background: #1b1e24f5;
+    border-width: 1px;
+    border-color: #ffffff20;
+    // Clicks between the lines must not reach the video.
+    TouchArea { }
+    VerticalLayout {
+        padding: 6px;
+        ListView {
+            vertical-stretch: 1;
+            for row in Player.menu-rows: Rectangle {
+                height: 34px;
+                border-radius: 5px;
+                background: touch.has-hover ? #ffffff20 : transparent;
+                accessible-role: list-item;
+                accessible-label: row.text;
+                accessible-item-selected: row.checked;
+                accessible-action-default => { touch.clicked(); }
+                Text { x: 10px; width: 18px; text: row.checked ? "✓" : ""; color: #4da3ff; font-size: 14px; }
+                Text { x: 32px; width: parent.width - 42px; text: row.text; color: white; font-size: 14px; overflow: elide; }
+                touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        Player.pick(Player.menu, row.id);
+                        Player.menu = MenuKind.none;
+                    }
+                }
+            }
+        }
+        if Player.menu == MenuKind.subtitles: VerticalLayout {
+            padding-top: 6px;
+            spacing: 3px;
+            HorizontalLayout {
+                padding-left: 12px;
+                spacing: 4px;
+                Text { text: "Μετάφραση"; color: #ffffffb0; font-size: 14px; vertical-alignment: center; horizontal-stretch: 1; }
+                Btn { text: "Gemini"; accessible-label: "Μετάφραση με Gemini"; clicked => { Player.menu = MenuKind.none; Player.translate(false); } }
+                Btn { text: "Τοπικά"; accessible-label: "Μετάφραση τοπικά"; clicked => { Player.menu = MenuKind.none; Player.translate(true); } }
+                Btn { text: "Κλειδί"; accessible-label: "Ρυθμίσεις Gemini"; clicked => { Player.menu = MenuKind.none; root.settings(); } }
+            }
+            Stepper { label: "Μέγεθος"; value: Player.sub-scale-text; step(n) => { Player.scale-subs(n * 0.1); } }
+            Stepper { label: "Καθυστέρηση"; value: Player.sub-delay-text; step(n) => { Player.shift-subs(n * 0.1); } }
+        }
+    }
+}
+
+// Time and picture above the place under the mouse.
+component HoverBox inherits Rectangle {
+    property <length> picture-height: 240px * Player.preview-height / Math.max(Player.preview-width, 1);
+    width: Player.has-preview ? 248px : label.preferred-width + 20px;
+    height: (Player.has-preview ? root.picture-height + 4px : 0px) + 28px;
+    border-radius: 6px;
+    background: #000000d0;
+    if Player.has-preview: Image {
+        y: 4px;
+        width: 240px;
+        height: root.picture-height;
+        source: Player.preview;
+        source-clip-x: Player.preview-x;
+        source-clip-y: Player.preview-y;
+        source-clip-width: Player.preview-width;
+        source-clip-height: Player.preview-height;
+        image-fit: fill;
+    }
+    label := Text {
+        y: parent.height - 28px;
+        height: 28px;
+        width: Player.has-preview ? 240px : self.preferred-width;
+        text: Player.hover-text;
+        color: white;
+        font-size: 13px;
+        overflow: elide;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component NextCard inherits Rectangle {
+    width: 340px;
+    height: 128px;
+    border-radius: 8px;
+    background: #1b1e24f5;
+    border-width: 1px;
+    border-color: #ffffff20;
+    // Clicks on the card must not reach the video.
+    TouchArea { }
+    VerticalLayout {
+        padding: 14px;
+        spacing: 6px;
+        Text { text: "Επόμενο επεισόδιο σε " + Player.countdown; color: #ffffffb0; font-size: 13px; }
+        Text { text: Player.next-title; color: white; font-size: 16px; font-weight: 600; overflow: elide; }
+        HorizontalLayout {
+            spacing: 8px;
+            Btn { text: "Παίξε τώρα"; background: #4da3ff60; clicked => { Player.play-next(); } }
+            Btn { text: "Άκυρο"; clicked => { Player.stop(); } }
+        }
+    }
+}
+
+component AskCard inherits Rectangle {
+    // The keyboard goes back to the player.
+    callback closed();
+    width: 440px;
+    height: content.preferred-height;
+    border-radius: 8px;
+    background: #1b1e24fa;
+    border-width: 1px;
+    border-color: #ffffff20;
+    TouchArea { }
+    function save() {
+        Player.save-key(key.text, model.text);
+        key.text = "";
+        root.closed();
+    }
+    init => { if (Player.ask == Ask.key) { key.focus(); } }
+    content := VerticalLayout {
+        padding: 18px;
+        spacing: 10px;
+        Text { text: Player.ask == Ask.key ? "Μετάφραση με Gemini" : "Τοπική μετάφραση"; color: white; font-size: 17px; font-weight: 600; }
+        Text {
+            wrap: word-wrap;
+            color: #ffffffc0;
+            font-size: 13px;
+            text: Player.ask == Ask.key
+                ? "Βάλε το δικό σου κλειδί από το aistudio.google.com/apikey. Το κείμενο των υποτίτλων θα στέλνεται στην Google. Το κλειδί φυλάσσεται στο Windows Credential Manager."
+                : "Χρειάζεται να κατέβει μία φορά ένα μοντέλο 477 MB από το huggingface.co. Μετά μεταφράζει από αγγλικά χωρίς internet, και το κείμενο δεν φεύγει από τον υπολογιστή.\n\nΜοντέλο: OPUS-MT, Πανεπιστήμιο του Ελσίνκι, άδεια CC-BY 4.0.";
+        }
+        key := LineEdit {
+            visible: Player.ask == Ask.key;
+            height: self.visible ? 34px : 0px;
+            input-type: password;
+            placeholder-text: Player.has-key ? "Υπάρχει κλειδί· γράψε για να το αλλάξεις" : "Κλειδί API";
+            accessible-label: "Κλειδί API";
+            accepted => { root.save(); }
+        }
+        model := LineEdit {
+            visible: Player.ask == Ask.key;
+            height: self.visible ? 34px : 0px;
+            text: Player.gemini-model;
+            accessible-label: "Μοντέλο Gemini";
+            accepted => { root.save(); }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            if Player.ask == Ask.key: Btn { text: "Αποθήκευση και μετάφραση"; background: #4da3ff60; clicked => { root.save(); } }
+            if Player.ask == Ask.key && Player.has-key: Btn { text: "Διαγραφή κλειδιού"; clicked => { Player.forget-key(); root.closed(); } }
+            if Player.ask == Ask.model: Btn { text: "Κατέβασμα και μετάφραση"; background: #4da3ff60; clicked => { Player.fetch-model(); root.closed(); } }
+            Btn { text: "Άκυρο"; clicked => { root.closed(); } }
+        }
+    }
+}
+
+// Native window mpv draws into. HDR output needs a real window, not a texture.
+export component VideoWindow inherits Window {
+    title: "kplayer";
+    background: black;
+    preferred-width: 1100px;
+    preferred-height: 640px;
+    min-width: 720px;
+    min-height: 360px;
+    forward-focus: keys;
+    keys := Keys {}
+}
+
+// Transparent window kept exactly on top of VideoWindow.
+export component ControlsWindow inherits Window {
+    no-frame: true;
+    background: transparent;
+    title: "kplayer controls";
+    forward-focus: keys;
+    property <bool> awake: true;
+    out property <bool> visible-controls: awake || Player.paused || !Player.has-file || Player.menu != MenuKind.none || Player.hover-at >= 0 || Player.countdown > 0 || Player.ask != Ask.none;
+
+    keys := Keys {
+        area := TouchArea {
+            mouse-cursor: root.visible-controls ? default : none;
+            moved => { root.wake(); }
+            clicked => {
+                if (Player.menu != MenuKind.none) { Player.menu = MenuKind.none; } else { Player.toggle-pause(); }
+            }
+            double-clicked => { Player.toggle-fullscreen(); }
+            pointer-event(e) => { if (e.kind == PointerEventKind.move) { root.wake(); } }
+        }
+
+        if !Player.has-file: LibraryView { }
+
+        if Player.has-file && root.visible-controls: Btn {
+            x: 14px;
+            y: 14px;
+            // Without this it is as wide as the window, and so is the area that closes the video.
+            width: self.preferred-width;
+            background: #000000a0;
+            text: "← Πίσω";
+            clicked => { Player.stop(); }
+        }
+
+        if Player.has-file && root.visible-controls && Player.next-title != "" && Player.countdown == 0: Btn {
+            width: Math.min(self.preferred-width, parent.width / 2);
+            x: parent.width - self.width - 14px;
+            y: 14px;
+            background: #000000a0;
+            text: "Επόμενο →";
+            accessible-label: "Επόμενο: " + Player.next-title;
+            clicked => { Player.play-next(); }
+        }
+
+        if Player.has-file && root.visible-controls && Player.translation-status != "" && Player.message == "": Rectangle {
+            y: 14px;
+            width: status.preferred-width + 8px;
+            height: 36px;
+            border-radius: 6px;
+            background: #000000a0;
+            status := HorizontalLayout {
+                padding-left: 12px;
+                spacing: 4px;
+                Text { text: Player.translation-status; color: #ffffffd0; font-size: 13px; vertical-alignment: center; }
+                Btn { text: "Διακοπή"; accessible-label: "Διακοπή μετάφρασης"; clicked => { Player.stop-translating(); } }
+            }
+        }
+
+        if Player.message != "": Rectangle {
+            y: 24px;
+            width: Math.min(msg.preferred-width + 32px, parent.width - 32px);
+            height: msg.preferred-height + 20px;
+            border-radius: 6px;
+            background: #a02020e0;
+            TouchArea { clicked => { Player.message = ""; } }
+            msg := Text { width: parent.width - 32px; text: Player.message; color: white; wrap: word-wrap; }
+        }
+
+        if Player.has-file: Rectangle {
+            y: parent.height - self.height;
+            height: 110px;
+            opacity: root.visible-controls ? 1 : 0;
+            animate opacity { duration: 200ms; }
+            background: @linear-gradient(0deg, #000000d0 0%, #00000000 100%);
+            TouchArea { moved => { root.wake(); } pointer-event(e) => { root.wake(); } }
+            VerticalLayout {
+                padding: 14px;
+                alignment: end;
+                Bar {
+                    fraction: Player.duration > 0 ? Player.position / Player.duration : 0;
+                    marks: Player.marks;
+                    changed hover-at => {
+                        Player.hover-at = self.hover-at;
+                        Player.hover(self.hover-at);
+                    }
+                    picked(f) => { Player.seek-to(f * Player.duration); }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Btn { text: Player.paused ? "Αναπαραγωγή" : "Παύση"; clicked => { Player.toggle-pause(); } }
+                    Text { text: Player.time-text; color: white; vertical-alignment: center; }
+                    Text { text: Player.title; color: #ffffffb0; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    if Player.has-chapters: MenuBtn { text: "Κεφάλαια"; kind: MenuKind.chapters; }
+                    MenuBtn { text: Player.speed-text; kind: MenuKind.speed; }
+                    MenuBtn { text: "Ήχος: " + Player.audio-text; kind: MenuKind.audio; }
+                    MenuBtn { text: "Υπότιτλοι: " + Player.sub-text; kind: MenuKind.subtitles; }
+                    if Player.muted: Btn { text: "Χωρίς ήχο"; accessible-label: "Επαναφορά ήχου"; clicked => { Player.toggle-mute(); } }
+                    VerticalLayout {
+                        alignment: center;
+                        Bar { width: 90px; fraction: Player.muted ? 0 : Player.volume / 100; picked(f) => { Player.set-volume(f * 100); } }
+                    }
+                    Btn { text: "Πλήρης οθόνη"; clicked => { Player.toggle-fullscreen(); } }
+                }
+            }
+        }
+
+        if Player.has-file && Player.hover-at >= 0 && Player.menu == MenuKind.none: HoverBox {
+            // The bar has 14 px on either side.
+            x: Math.clamp(14px + (parent.width - 28px) * Player.hover-at - self.width / 2, 6px, parent.width - self.width - 6px);
+            y: parent.height - self.height - 84px;
+        }
+
+        if Player.has-file && Player.countdown > 0 && Player.menu == MenuKind.none: NextCard {
+            x: parent.width - self.width - 14px;
+            y: parent.height - self.height - 110px;
+        }
+
+        if Player.has-file && Player.menu != MenuKind.none && Player.rows-for == Player.menu: MenuPanel {
+            x: parent.width - self.width - 14px;
+            y: parent.height - self.height - 96px;
+            room: parent.height - 110px;
+            settings => { Player.open-settings(); }
+        }
+
+        if Player.has-file && Player.ask != Ask.none: AskCard {
+            closed => { Player.ask = Ask.none; root.focus-player(); }
+        }
+    }
+
+    public function focus-player() { keys.focus(); wake(); }
+    function wake() { root.awake = true; idle.restart(); }
+    idle := Timer { interval: 3s; running: true; triggered => { root.awake = false; idle.stop(); } }
+}

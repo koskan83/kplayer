@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+# Dependencies without debug info: much faster linking.
+[profile.dev.package."*"]
+debug = false

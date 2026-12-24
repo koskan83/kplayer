@@ -1,0 +1,10 @@
+[package]
+name = "kplayer-plex"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[dependencies]
+kplayer-jellyfin = { version = "0.1.0", path = "../kplayer-jellyfin" }
+serde_json = "1.0.157"
+ureq = { version = "3.6.0", features = ["json", "platform-verifier"] }

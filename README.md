@@ -1,9 +1,9 @@
 # kplayer
 
 Πρόγραμμα αναπαραγωγής βίντεο για Windows, με ελληνικό περιβάλλον. Παίζει αρχεία του υπολογιστή και
-βιβλιοθήκες [Jellyfin](https://jellyfin.org), και φτιάχνει ελληνικούς υπότιτλους την ώρα που βλέπεις.
+βιβλιοθήκες [Jellyfin](https://jellyfin.org) και [Plex](https://www.plex.tv), και φτιάχνει ελληνικούς υπότιτλους την ώρα που βλέπεις.
 
-*A video player for Windows with a Greek interface: local files, Jellyfin libraries, and subtitles
+*A video player for Windows with a Greek interface: local files, Jellyfin and Plex libraries, and subtitles
 translated to Greek while you watch. Built with Rust, [Slint](https://slint.dev) and [mpv](https://mpv.io).*
 
 ## Τι κάνει
@@ -11,9 +11,16 @@ translated to Greek while you watch. Built with Rust, [Slint](https://slint.dev)
 - **Τοπικά βίντεο:** συνεχίζει από εκεί που σταμάτησες και περνά στο επόμενο επεισόδιο του φακέλου.
 - **Jellyfin:** σύνδεση με κωδικό ή Quick Connect, αναζήτηση, συνέχεια προβολής, επόμενο επεισόδιο,
   μικρές εικόνες πάνω στη γραμμή χρόνου. Παίζει πάντα το αρχικό αρχείο, χωρίς μετατροπή από τον server.
+- **Plex:** σύνδεση με κωδικό στο plex.tv/link, όλοι οι servers του λογαριασμού, μαζί με το Jellyfin αν θέλεις.
+  Παίζει κι από εδώ το αρχικό αρχείο. Για την εύρεση των servers χρειάζεται internet.
 - **Υπότιτλοι:** μέγεθος, καθυστέρηση και σωστή ανάγνωση παλιών ελληνικών αρχείων (Windows-1253).
 - **Μετάφραση υποτίτλων στα ελληνικά:** με το Gemini ή τοπικά, χωρίς internet.
-- **YouTube:** η κανονική σελίδα του, μέσα στο παράθυρο.
+- **YouTube, Netflix, Disney+ και Stremio:** οι κανονικές τους σελίδες, μέσα στο παράθυρο. Για να παίξει
+  torrents το Stremio πρέπει να τρέχει και το πρόγραμμά του.
+- **Λήψη από το YouTube:** το κουμπί «Λήψη» πάνω από τη σελίδα κατεβάζει το βίντεο ή όλη τη λίστα, σε MP4 ή MP3.
+  Χρησιμοποίησέ το μόνο για βίντεο που επιτρέπεται να κατεβάσεις: δικά σου, με ελεύθερη άδεια ή με άδεια του
+  δημιουργού. Οι όροι του YouTube δεν επιτρέπουν το κατέβασμα άλλου περιεχομένου.
+- **Αναζήτηση παντού:** αποτελέσματα από Jellyfin και Plex, και με ένα κλικ οι ίδιες λέξεις στις άλλες σελίδες.
 
 ## Πλήκτρα
 
@@ -63,8 +70,10 @@ cargo test --workspace
 ## Τα δεδομένα σου
 
 - Οι ρυθμίσεις και η θέση κάθε βίντεο μένουν στον υπολογιστή, στο `%APPDATA%\kplayer`. Οι μεταφράσεις,
-  το τοπικό μοντέλο και τα cookies της σελίδας του YouTube είναι στο `%LOCALAPPDATA%\kplayer`.
-- Η σύνδεση με το Jellyfin και το κλειδί του Gemini φυλάσσονται στο Windows Credential Manager.
+  το τοπικό μοντέλο και τα cookies των σελίδων (YouTube, Netflix, Disney+, Stremio) είναι στο `%LOCALAPPDATA%\kplayer`.
+- Οι συνδέσεις με το Jellyfin και το Plex και το κλειδί του Gemini φυλάσσονται στο Windows Credential Manager.
+- Η πρώτη **λήψη από το YouTube** κατεβάζει το yt-dlp από το GitHub και το ffmpeg από το PyPI (39 MB), στο
+  `%LOCALAPPDATA%\kplayer\tools`. Μετά, όταν κατεβάζεις κάτι, ελέγχει το πολύ μία φορά τη μέρα για νεότερο yt-dlp.
 - Με το **Gemini** το κείμενο των υποτίτλων στέλνεται στην Google, με δικό σου κλειδί.
 - Η **τοπική** μετάφραση κατεβάζει μία φορά ένα μοντέλο 477 MB από το Hugging Face. Μετά δεν στέλνει
   τίποτα. Μεταφράζει μόνο από αγγλικά.
@@ -79,6 +88,7 @@ Copyright (C) 2026 koskan
 
 - [Slint](https://slint.dev), εδώ με την άδεια GPL-3.0
 - [mpv / libmpv](https://mpv.io), GPL-2.0 ή νεότερη στις συνηθισμένες εκδόσεις
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp) και [ffmpeg](https://ffmpeg.org), που κατεβαίνουν χωριστά στην πρώτη λήψη
 - [OPUS-MT](https://huggingface.co/Helsinki-NLP/opus-mt-tc-big-en-el), μοντέλο του Πανεπιστημίου του Ελσίνκι, άδεια CC-BY 4.0
 
-Το kplayer δεν συνδέεται με το Jellyfin, το YouTube, την Google ή το mpv.
+Το kplayer δεν συνδέεται με το Jellyfin, το Plex, το YouTube, το Netflix, το Disney+, το Stremio, την Google ή το mpv.

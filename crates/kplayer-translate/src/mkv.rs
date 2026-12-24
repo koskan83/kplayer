@@ -3,18 +3,26 @@
 use crate::subs::{self, Cue};
 use matroska_demuxer::{ContentCompAlgo, ContentEncodingValue, Frame, MatroskaFile, TrackType};
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Seek};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// For the rare line that does not say how long it lasts.
 const DEFAULT_MS: u64 = 3000;
 
+fn wrong(e: &dyn std::fmt::Display) -> String {
+    format!("Δεν διαβάστηκαν οι υπότιτλοι του αρχείου: {e}")
+}
+
 /// `nth` counts the subtitle tracks from zero. Reads through the whole file, so it can take a while.
 pub fn read(path: &Path, nth: usize, stop: &AtomicBool) -> Result<Vec<Cue>, String> {
-    let wrong = |e: &dyn std::fmt::Display| format!("Δεν διαβάστηκαν οι υπότιτλοι του αρχείου: {e}");
     let file = File::open(path).map_err(|e| wrong(&e))?;
-    let mut mkv = MatroskaFile::open(BufReader::with_capacity(1 << 20, file)).map_err(|e| wrong(&e))?;
+    read_from(BufReader::with_capacity(1 << 20, file), nth, stop)
+}
+
+/// The same for a file that is somewhere else.
+pub fn read_from(file: impl Read + Seek, nth: usize, stop: &AtomicBool) -> Result<Vec<Cue>, String> {
+    let mut mkv = MatroskaFile::open(file).map_err(|e| wrong(&e))?;
     let track = mkv.tracks().iter().filter(|t| t.track_type() == TrackType::Subtitle).nth(nth);
     let track = track.ok_or_else(|| wrong(&"δεν βρέθηκαν"))?;
     let id = track.track_number().get();

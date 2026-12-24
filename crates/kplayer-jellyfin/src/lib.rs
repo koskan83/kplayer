@@ -86,7 +86,7 @@ pub fn candidate_urls(input: &str) -> Vec<String> {
 }
 
 /// Header values are quoted; drop what would break out of the quotes.
-fn header_safe(s: &str) -> String {
+pub fn header_safe(s: &str) -> String {
     s.chars().filter(|c| c.is_ascii_graphic() && *c != '"' && *c != ',' || *c == ' ').collect()
 }
 
@@ -356,6 +356,7 @@ impl Client {
             subtitles,
             embedded_languages,
             embedded,
+            duration: 0.0,
         })
     }
 

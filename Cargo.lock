@@ -3052,8 +3052,10 @@ version = "0.1.0"
 dependencies = [
  "image",
  "keyring",
+ "kplayer-fetch",
  "kplayer-jellyfin",
  "kplayer-mpv",
+ "kplayer-plex",
  "kplayer-translate",
  "raw-window-handle",
  "rfd",
@@ -3087,6 +3089,15 @@ name = "kplayer-mpv"
 version = "0.1.0"
 dependencies = [
  "libloading 0.9.1",
+]
+
+[[package]]
+name = "kplayer-plex"
+version = "0.1.0"
+dependencies = [
+ "kplayer-jellyfin",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]

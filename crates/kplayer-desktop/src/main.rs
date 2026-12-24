@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod download;
 mod files;
 mod images;
 mod instance;
@@ -8,6 +9,7 @@ mod menus;
 mod overlay;
 mod pages;
 mod previews;
+mod sources;
 mod store;
 mod translation;
 mod web;
@@ -224,18 +226,33 @@ fn connect_library(library: Library, tx: &Sender<Msg>) {
         on_change_server() => Msg::ChangeServer;
         on_sign_in(user, password) => Msg::SignIn(user.into(), password.into());
         on_sign_out() => Msg::SignOut;
+        on_begin_plex() => Msg::BeginPlex;
+        on_open_plex_link() => Msg::OpenPlexLink;
+        on_sign_out_plex() => Msg::SignOutPlex;
         on_web_step(forward) => Msg::WebStep { forward };
         on_go(id) => Msg::Go(id.into());
         on_begin_sign_in() => Msg::BeginSignIn;
         on_back() => Msg::Back;
         on_refresh() => Msg::Refresh;
         on_search(term) => Msg::Search(term.into());
+        on_search_site(id) => Msg::SearchSite(id.into());
         on_open(id) => Msg::Open(id.into());
         on_play(id, restart) => Msg::Play { id: id.into(), restart };
         on_need_image(id) => Msg::NeedImage(id.into());
+        on_begin_download() => Msg::BeginDownload;
+        on_start_download(quality, whole) => Msg::StartDownload { quality, whole };
+        on_close_download() => Msg::CloseDownload;
+        on_show_download() => Msg::ShowDownload;
+        on_play_download() => Msg::PlayDownload;
     }
-    let tx = tx.clone();
-    library.on_open_file(move || pick_file(&tx));
+    let t = tx.clone();
+    library.on_open_file(move || pick_file(&t));
+    let t = tx.clone();
+    library.on_pick_download_folder(move |now| {
+        if let Some(path) = rfd::FileDialog::new().set_directory(now.as_str()).pick_folder() {
+            let _ = t.send(Msg::DownloadFolder(path.to_string_lossy().into_owned()));
+        }
+    });
 }
 
 fn connect(player: Player, tx: &Sender<Msg>, mpv: &Shared, video: &slint::Weak<VideoWindow>) {

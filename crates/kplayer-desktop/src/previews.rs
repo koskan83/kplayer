@@ -2,13 +2,16 @@
 
 use crate::app::Msg;
 use crate::images::{Pixels, decode};
-use kplayer_jellyfin::{Client, Frame, Trickplay};
+use crate::sources::Client;
+use kplayer_jellyfin::{Frame, Trickplay};
 use slint::Image;
 use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc::Sender;
 
 /// A sheet takes some 20 MB, so only the last few are kept.
 const SHEETS: usize = 4;
+/// Pictures that come one by one are small.
+const SINGLES: usize = 200;
 
 pub struct Previews {
     id: u64,
@@ -27,12 +30,20 @@ impl Previews {
         Self { id, client, info, sheets: VecDeque::new(), loading: false, missing: HashSet::new() }
     }
 
+    fn are_single(&self) -> bool {
+        self.info.info.tile_width * self.info.info.tile_height == 1
+    }
+
     /// The sheet with the picture for this time and where on it to look, or `None` until it has arrived.
     pub fn want(&mut self, seconds: f64, tx: &Sender<Msg>) -> Option<(Image, Frame)> {
         let frame = self.info.frame(seconds)?;
         if let Some(i) = self.sheets.iter().position(|(sheet, _)| *sheet == frame.sheet) {
             let found = self.sheets.remove(i)?;
             let image = found.1.clone();
+            let mut frame = frame;
+            if self.are_single() {
+                (frame.width, frame.height) = (image.size().width, image.size().height);
+            }
             self.sheets.push_back(found);
             return Some((image, frame));
         }
@@ -40,7 +51,7 @@ impl Previews {
             self.loading = true;
             let (id, client, info, tx) = (self.id, self.client.clone(), self.info.clone(), tx.clone());
             std::thread::spawn(move || {
-                let pixels = client.trickplay_sheet(&info, frame.sheet).ok().and_then(|b| decode(&b));
+                let pixels = client.preview_sheet(&info, frame.sheet).ok().and_then(|b| decode(&b));
                 let _ = tx.send(Msg::Sheet(id, frame.sheet, pixels));
             });
         }
@@ -56,7 +67,7 @@ impl Previews {
             Some(pixels) => self.sheets.push_back((sheet, Image::from_rgba8(pixels))),
             None => drop(self.missing.insert(sheet)),
         }
-        while self.sheets.len() > SHEETS {
+        while self.sheets.len() > if self.are_single() { SINGLES } else { SHEETS } {
             self.sheets.pop_front();
         }
     }

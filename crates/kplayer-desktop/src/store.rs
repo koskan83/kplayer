@@ -17,6 +17,9 @@ pub struct Settings {
     pub server: String,
     pub user_id: String,
     pub user_name: String,
+    /// The account at plex.tv.
+    pub plex_id: String,
+    pub plex_name: String,
     /// Subtitle size; 1 is normal.
     pub sub_scale: f64,
     pub gemini_model: String,
@@ -24,6 +27,8 @@ pub struct Settings {
     pub volume: f64,
     pub window: Option<Place>,
     pub maximized: bool,
+    /// Where videos are saved; empty for the usual folder of Windows.
+    pub downloads: String,
 }
 
 /// Where the window is when it does not fill the screen, in pixels.
@@ -114,11 +119,13 @@ impl Settings {
         let get = |k: &str| v[k].as_str().unwrap_or("").to_string();
         Settings {
             device_id: get("device_id"), server: get("server"), user_id: get("user_id"), user_name: get("user_name"),
+            plex_id: get("plex_id"), plex_name: get("plex_name"),
             sub_scale: v["sub_scale"].as_f64().map_or(1.0, clamp_scale),
             gemini_model: model_name(&get("gemini_model")),
             volume: v["volume"].as_f64().map_or(100.0, |v| v.clamp(0.0, 100.0)),
             window: Place::deserialize(&v["window"]).ok().filter(|p| p.width > 0 && p.height > 0),
             maximized: v["maximized"].as_bool().unwrap_or(false),
+            downloads: get("downloads"),
         }
     }
 
@@ -136,8 +143,10 @@ impl Settings {
         let text = json!({
             "device_id": self.device_id, "server": self.server,
             "user_id": self.user_id, "user_name": self.user_name,
+            "plex_id": self.plex_id, "plex_name": self.plex_name,
             "sub_scale": self.sub_scale, "gemini_model": self.gemini_model,
             "volume": self.volume, "window": self.window, "maximized": self.maximized,
+            "downloads": self.downloads,
         });
         let result = file().ok_or_else(|| std::io::Error::other("no APPDATA")).and_then(|f| {
             std::fs::create_dir_all(f.parent().unwrap())?;
@@ -167,6 +176,36 @@ impl Settings {
         if let Err(e) = self.token_entry().and_then(|e| e.set_password(&session.token)) {
             eprintln!("token not saved: {e}");
         }
+        self.save();
+    }
+
+    fn plex_entry(&self) -> keyring::Result<keyring::Entry> {
+        keyring::Entry::new(SERVICE, &format!("plex {}", self.plex_id))
+    }
+
+    pub fn plex_session(&self) -> Option<Session> {
+        if self.plex_id.is_empty() {
+            return None;
+        }
+        let token = self.plex_entry().and_then(|e| e.get_password()).ok()?;
+        Some(Session { user_id: self.plex_id.clone(), user_name: self.plex_name.clone(), token })
+    }
+
+    pub fn remember_plex(&mut self, session: &Session) {
+        self.plex_id = session.user_id.clone();
+        self.plex_name = session.user_name.clone();
+        if let Err(e) = self.plex_entry().and_then(|e| e.set_password(&session.token)) {
+            eprintln!("token not saved: {e}");
+        }
+        self.save();
+    }
+
+    pub fn forget_plex(&mut self) {
+        if !self.plex_id.is_empty() {
+            let _ = self.plex_entry().and_then(|e| e.delete_credential());
+        }
+        self.plex_id.clear();
+        self.plex_name.clear();
         self.save();
     }
 

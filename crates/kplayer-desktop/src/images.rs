@@ -1,7 +1,8 @@
 //! Downloads and decodes pictures in the background; keeps the most recent ones in memory.
 
 use crate::app::Msg;
-use kplayer_jellyfin::{Client, ImageRef};
+use crate::sources::Client;
+use kplayer_jellyfin::ImageRef;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::Sender;
@@ -69,14 +70,14 @@ impl Images {
     }
 
     /// The picture if it is in memory; otherwise it is requested.
-    pub fn want(&mut self, client: Option<&Client>, image: &Picture) -> Option<Image> {
+    pub fn want(&mut self, client: Option<Client>, image: &Picture) -> Option<Image> {
         if let Some(found) = self.ready.get(image) {
             self.order.retain(|i| i != image);
             self.order.push_back(image.clone());
             return Some(found.clone());
         }
         if self.pending.insert(image.clone()) {
-            self.queue.0.lock().unwrap().push((client.cloned(), image.clone()));
+            self.queue.0.lock().unwrap().push((client, image.clone()));
             self.queue.1.notify_one();
         }
         None

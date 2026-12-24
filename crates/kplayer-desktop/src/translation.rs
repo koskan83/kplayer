@@ -2,8 +2,9 @@
 //! growing translation reaches mpv.
 
 use crate::app::Msg;
+use crate::sources::Client;
 use crate::store;
-use kplayer_jellyfin::{Client, Stream, is_english, is_greek};
+use kplayer_jellyfin::{Stream, is_english, is_greek};
 use kplayer_mpv::Mpv;
 use kplayer_translate::{Cue, Gemini, Job, Local, Problem, Update, cache_name, gemini, mkv, model, save, subs};
 use std::collections::{HashMap, HashSet};
@@ -39,6 +40,8 @@ pub enum Source {
     File(PathBuf),
     /// The file, and which of its subtitle tracks.
     Mkv(PathBuf, usize),
+    /// The same, for a file that is read from its server.
+    RemoteMkv(Client, String, usize),
 }
 
 impl Source {
@@ -47,6 +50,10 @@ impl Source {
             Source::Server(client, url) => client.subtitle(url).map_err(|e| format!("Δεν ήρθαν οι υπότιτλοι από τον server: {e}"))?,
             Source::File(path) => std::fs::read(path).map_err(|e| format!("Δεν διαβάστηκαν οι υπότιτλοι: {e}"))?,
             Source::Mkv(path, nth) => return mkv::read(path, *nth, stop),
+            Source::RemoteMkv(client, url, nth) => {
+                let file = client.open(url).map_err(|e| format!("Δεν διαβάστηκε το βίντεο από τον server: {e}"))?;
+                return mkv::read_from(file, *nth, stop);
+            }
         };
         Ok(subs::parse(&subs::decode(&bytes)))
     }
@@ -109,6 +116,9 @@ pub fn source(mpv: &Mpv, stream: Option<(&Client, &Stream)>, with: &With) -> Res
         };
         if let Some(url) = known {
             return Ok(Source::Server(client.clone(), url.clone()));
+        }
+        if track.file.is_empty() && !client.is_jellyfin() && stream.url.to_ascii_lowercase().ends_with(".mkv") {
+            return Ok(Source::RemoteMkv(client.clone(), stream.url.clone(), nth));
         }
     }
     if !track.file.is_empty() {

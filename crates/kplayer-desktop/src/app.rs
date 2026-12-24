@@ -1,18 +1,21 @@
 //! Application state. UI callbacks and worker threads only send a `Msg`; everything is
 //! applied here, on the UI thread, one message at a time.
 
+use crate::download::{self, Job, Quality, Target};
 use crate::files::{self, Files};
 use crate::images::{self, Images, Picture, Pixels};
 use crate::menus;
 use crate::overlay;
-use crate::pages::{self, Layout, Page, Place, Top};
+use crate::pages::{self, Failure, Layout, Page, Place, Top};
 use crate::previews::Previews;
+use crate::sources::{Client, Sources};
 use crate::store::{self, Settings, clamp_scale};
 use crate::translation::{self, Translation, With};
-use crate::{Ask, Card, CardRow, ControlsWindow, Header, HeaderKind, Library, Link, LinkIcon, Player, Screen};
-use crate::web::Web;
-use kplayer_jellyfin::{Client, Device, Error, Item, Report, Result, Server, Session, Stream, Trickplay};
+use crate::{Ask, Card, CardRow, ControlsWindow, DownloadStage, Header, HeaderKind, Library, Link, LinkIcon, Player, Screen};
+use crate::web::{self, Site, Web};
+use kplayer_jellyfin::{Device, Error, Item, Report, Result, Server, Session, Stream, Trickplay};
 use kplayer_mpv::Mpv;
+use kplayer_plex::{Account, Found, PLEX_TV};
 use kplayer_translate::{Cue, Update, model};
 use slint::{ComponentHandle, Global, Image, Model, ModelRc, VecModel};
 use std::collections::HashMap;
@@ -28,6 +31,8 @@ const PROGRESS_EVERY: Duration = Duration::from_secs(10);
 const NEXT_AFTER: Duration = Duration::from_secs(10);
 /// How long to wait for the subtitle files of an episode before translating what there is.
 const SUBTITLES_WITHIN: Duration = Duration::from_secs(5);
+/// Where the code of Plex is typed.
+const PLEX_LINK: &str = "https://plex.tv/link";
 const QUICK_CONNECT_EVERY: Duration = Duration::from_secs(2);
 
 pub enum Msg {
@@ -36,16 +41,21 @@ pub enum Msg {
     ChangeServer,
     SignIn(String, String),
     SignOut,
-    /// Buttons above the page of YouTube, and what the page asks for.
+    BeginPlex,
+    OpenPlexLink,
+    SignOutPlex,
+    /// Buttons above the page of a site, and what the page asks for.
     WebStep { forward: bool },
-    WebOpen(String),
-    WebFullscreen(bool),
+    WebOpen(Site, String),
+    WebFullscreen(Site, bool),
     /// An entry of the bar on the left.
     Go(String),
     BeginSignIn,
     Back,
     Refresh,
     Search(String),
+    /// The same words, on the page of a site.
+    SearchSite(String),
     Open(String),
     Play { id: String, restart: bool },
     NeedImage(String),
@@ -55,6 +65,14 @@ pub enum Msg {
     /// Files dropped on the window together.
     Dropped(Vec<String>),
     ScaleSubs(f64),
+    /// The line about saving a video from YouTube.
+    BeginDownload,
+    StartDownload { quality: i32, whole: bool },
+    /// Also stops the one in progress.
+    CloseDownload,
+    DownloadFolder(String),
+    ShowDownload,
+    PlayDownload,
     PlayNext,
     /// Make Greek subtitles, with the local model or with Gemini.
     Translate { local: bool },
@@ -72,7 +90,10 @@ pub enum Msg {
     Connected(u64, Result<Server>, Option<Session>),
     Code(u64, String),
     SignedIn(u64, Result<Session>),
-    Loaded(u64, Result<Page>),
+    PlexCode(u64, Result<String>),
+    PlexSignedIn(u64, Session),
+    PlexFound(u64, Result<Found>),
+    Loaded(u64, std::result::Result<Page, Failure>),
     Image(Picture, Option<Pixels>),
     Stream(u64, Box<Item>, f64, Result<Stream>),
     Reported,
@@ -84,6 +105,7 @@ pub enum Msg {
     Translated(u64, Update),
     ModelProgress(u32),
     ModelDone(std::result::Result<(), String>),
+    Download(u64, download::Update),
 }
 
 struct Visit {
@@ -121,19 +143,35 @@ pub struct App {
     tx: Sender<Msg>,
     settings: Settings,
     server: Option<Server>,
-    client: Option<Client>,
+    sources: Sources,
+    /// The account at plex.tv, also while its servers are not there.
+    plex: Option<Session>,
+    /// Bumped to abandon a sign-in to Plex, or a search for its servers.
+    plex_sign_in: Arc<AtomicU64>,
+    /// Why servers of Plex are missing.
+    plex_problem: Option<String>,
+    /// A page came without everything that belongs to it.
+    incomplete: bool,
     /// Why the server that is remembered could not be reached.
     offline: Option<String>,
-    /// Its libraries.
+    /// The libraries of all servers.
     views: Vec<Item>,
     files: Files,
     local: Option<Local>,
-    web: Option<Web>,
-    /// Ticks until it is made, so that the window can first show what is happening.
+    /// The sites that were opened; each keeps its page while another is shown.
+    webs: Vec<Web>,
+    /// Where the next one starts, if not at the home page of its site.
+    web_url: Option<String>,
+    /// Ticks until one is made, so that the window can first show what is happening.
     web_in: u8,
     /// It could not be made; tried again only when asked.
     web_failed: bool,
     web_full: bool,
+    download: Option<Job>,
+    /// Bumped with every download.
+    downloads: u64,
+    /// What the last one has saved.
+    downloaded: Vec<PathBuf>,
     /// Bumped to abandon a sign-in in progress; shared with the thread doing it.
     sign_in: Arc<AtomicU64>,
     /// Bumped to ignore page loads that were overtaken.
@@ -255,15 +293,23 @@ impl App {
             tx,
             settings: Settings::load(),
             server: None,
-            client: None,
+            sources: Sources::default(),
+            plex: None,
+            plex_sign_in: Arc::default(),
+            plex_problem: None,
+            incomplete: false,
             offline: None,
             views: Vec::new(),
             files: Files::load(),
             local: None,
-            web: None,
+            webs: Vec::new(),
+            web_url: None,
             web_in: 0,
             web_failed: false,
             web_full: false,
+            download: None,
+            downloads: 0,
+            downloaded: Vec::new(),
             sign_in: Arc::default(),
             load: 0,
             start: 0,
@@ -289,12 +335,18 @@ impl App {
             reports_done,
         };
         app.library(|l| l.set_server_url(app.settings.server.as_str().into()));
-        if let Some(session) = app.settings.session() {
-            app.show();
-            app.connect(app.settings.server.clone(), Some(session));
-        } else {
+        app.show_download_folder();
+        app.plex = app.settings.plex_session();
+        let jellyfin = app.settings.session();
+        if jellyfin.is_none() && app.plex.is_none() {
             app.visit(Place::Home);
+            return app;
         }
+        app.show();
+        if let Some(session) = jellyfin {
+            app.connect(app.settings.server.clone(), Some(session));
+        }
+        app.find_plex();
         app
     }
 
@@ -364,7 +416,7 @@ impl App {
                 Err(e) => self.status(&format!("Δεν έγινε σύνδεση: {e}")),
             },
             Msg::SignOut => {
-                if let Some(client) = self.client.clone() {
+                if let Some(client) = self.sources.jellyfin.clone() {
                     self.spawn(move |_| {
                         if let Err(e) = client.sign_out() {
                             eprintln!("sign out: {e}");
@@ -373,19 +425,58 @@ impl App {
                 }
                 self.leave("");
             }
+            Msg::BeginPlex => self.begin_plex(),
+            Msg::OpenPlexLink => web::open_outside(PLEX_LINK),
+            Msg::PlexCode(n, result) if n == self.plex_sign_in.load(Ordering::Relaxed) => match result {
+                Ok(code) => {
+                    self.library(|l| l.set_plex_code(code.into()));
+                    self.status("");
+                }
+                Err(e) => {
+                    self.library(|l| l.set_plex_code("".into()));
+                    self.status(&format!("Δεν ήρθε κωδικός από το plex.tv: {e}"));
+                }
+            },
+            Msg::PlexSignedIn(n, session) if n == self.plex_sign_in.load(Ordering::Relaxed) => {
+                self.settings.remember_plex(&session);
+                self.plex = Some(session);
+                self.library(|l| l.set_screen(Screen::Browse));
+                self.history.clear();
+                self.show();
+                self.find_plex();
+            }
+            Msg::PlexFound(n, result) if n == self.plex_sign_in.load(Ordering::Relaxed) => self.plex_found(result),
+            Msg::SignOutPlex => {
+                if let Some(session) = self.plex.clone() {
+                    let account = self.account();
+                    self.spawn(move |_| {
+                        if let Err(e) = account.sign_out(&session) {
+                            eprintln!("sign out of Plex: {e}");
+                        }
+                    });
+                }
+                self.leave_plex(None);
+                self.history.clear();
+                self.visit(Place::Home);
+            }
             Msg::Go(id) => self.go(&id),
             Msg::WebStep { forward } => {
-                if let Some(web) = &self.web {
+                if let Some(web) = self.web() {
                     web.step(forward);
                 }
             }
-            Msg::WebOpen(url) => {
-                if let Some(web) = &self.web {
+            Msg::WebOpen(site, url) => {
+                if let Some(web) = self.webs.iter().find(|w| w.site() == site) {
                     web.open(&url);
                 }
             }
-            Msg::WebFullscreen(full) => self.web_full = full,
+            Msg::WebFullscreen(site, full) => {
+                if self.site() == Some(site) {
+                    self.web_full = full;
+                }
+            }
             Msg::BeginSignIn => {
+                self.abandon_plex_code();
                 self.library(|l| l.set_screen(Screen::Connect));
                 self.status("");
             }
@@ -397,24 +488,41 @@ impl App {
                 }
                 self.visit(Place::Search(term));
             }
+            Msg::SearchSite(id) => {
+                let Some(Visit { place: Place::Search(term), .. }) = self.history.last() else { return };
+                let Some(site) = Site::ALL.into_iter().find(|s| s.id() == id) else { return };
+                let url = site.search(term);
+                self.visit(Place::Web(site));
+                match self.web() {
+                    Some(web) => web.open(&url),
+                    None => self.web_url = Some(url),
+                }
+            }
             Msg::Back if self.history.len() > 1 => {
                 self.history.pop();
                 self.show();
                 self.reload();
             }
-            Msg::Refresh if self.on_web() => {
+            Msg::Refresh if self.site().is_some() => {
                 self.web_failed = false;
                 self.status("");
-                if let Some(web) = &self.web {
+                if let Some(web) = self.web() {
                     web.reload();
                 }
             }
-            // The server may be there again.
-            Msg::Refresh if self.offline.is_some() => match self.settings.session() {
-                Some(session) => self.connect(self.settings.server.clone(), Some(session)),
-                None => self.reload(),
-            },
-            Msg::Refresh => self.reload(),
+            Msg::Refresh => {
+                // The servers may be there again, or somewhere else.
+                let jellyfin = self.settings.session().filter(|_| self.offline.is_some());
+                let plex = self.plex.is_some() && (self.plex_problem.is_some() || self.incomplete);
+                if plex {
+                    self.find_plex();
+                }
+                match jellyfin {
+                    Some(session) => self.connect(self.settings.server.clone(), Some(session)),
+                    None if !plex => self.reload(),
+                    None => {}
+                }
+            }
             Msg::Loaded(n, result) if n == self.load => self.loaded(result),
             Msg::Open(id) => {
                 let Some(item) = self.items.get(&id).cloned() else { return };
@@ -447,7 +555,7 @@ impl App {
                     if self.now.is_some() {
                         self.message(&format!("Δεν άνοιξε το επόμενο επεισόδιο: {e}"));
                     }
-                    self.failed(e)
+                    self.failed(Failure { jellyfin: self.sources.of(&item.id).is_some_and(|c| c.is_jellyfin()), error: e })
                 }
             },
             Msg::Next(n, item) if n == self.start => self.next = Some(*item),
@@ -535,6 +643,28 @@ impl App {
                     self.apply_sub_scale(mpv);
                 }
             }
+            Msg::BeginDownload => self.download_stage(DownloadStage::Choose),
+            Msg::StartDownload { quality, whole } => self.start_download(Quality::from_index(quality), whole),
+            Msg::CloseDownload => {
+                self.download = None;
+                self.download_stage(DownloadStage::None);
+            }
+            Msg::DownloadFolder(path) => {
+                self.settings.downloads = path;
+                self.settings.save();
+                self.show_download_folder();
+            }
+            Msg::ShowDownload => {
+                let last = self.downloaded.last().and_then(|f| f.parent()).map(PathBuf::from);
+                download::show_folder(&last.unwrap_or_else(|| self.download_folder()));
+            }
+            Msg::PlayDownload => {
+                if let (Some(mpv), Some(file)) = (mpv, self.downloaded.first()) {
+                    let file = file.to_string_lossy().into_owned();
+                    self.open_file(mpv, &file, Vec::new());
+                }
+            }
+            Msg::Download(n, update) if n == self.downloads && self.download.is_some() => self.download_update(update),
             Msg::Stop => {
                 // Also forgets a video that is still being looked up.
                 self.start += 1;
@@ -550,13 +680,17 @@ impl App {
 
     // ---- Signing in ----
 
+    fn device(&self) -> Device {
+        let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows".into());
+        Device { id: self.settings.device_id.clone(), name }
+    }
+
     fn connect(&mut self, url: String, session: Option<Session>) {
         let n = self.sign_in.fetch_add(1, Ordering::Relaxed) + 1;
         self.offline = None;
         self.busy();
         self.library(|l| l.set_server_url(url.as_str().into()));
-        let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows".into());
-        let device = Device { id: self.settings.device_id.clone(), name };
+        let device = self.device();
         self.spawn(move |tx| {
             let _ = tx.send(Msg::Connected(n, Server::connect(&url, device), session));
         });
@@ -572,7 +706,7 @@ impl App {
                 }
                 // Everything else works without it.
                 self.offline = Some(why);
-                return if self.history.is_empty() { self.visit(Place::Home) } else { self.reload() };
+                return self.arrived();
             }
         };
         if let Some(session) = session {
@@ -614,21 +748,135 @@ impl App {
         });
     }
 
-    fn enter(&mut self, client: Client) {
+    fn enter(&mut self, client: kplayer_jellyfin::Client) {
+        let mut new = false;
         self.library(|l| {
             l.set_user_name(client.session.user_name.as_str().into());
-            l.set_screen(Screen::Browse);
+            new = l.get_screen() == Screen::Login;
+            if new {
+                l.set_screen(Screen::Browse);
+            }
         });
+        if new {
+            self.history.clear();
+        }
         self.offline = None;
-        self.client = Some(client);
-        self.history.clear();
-        self.visit(Place::Home);
+        self.sources.jellyfin = Some(client);
+        self.arrived();
+    }
+
+    /// A server is there, or is known not to be. Whoever is already looking at something stays there.
+    fn arrived(&mut self) {
+        if self.history.is_empty() {
+            return self.visit(Place::Home);
+        }
+        let links = self.links();
+        let signed_in = !self.sources.is_empty();
+        let (jellyfin, plex) = (self.sources.jellyfin.is_some(), self.plex.is_some());
+        self.library(|l| {
+            l.set_links(ModelRc::new(VecModel::from(links)));
+            l.set_signed_in(signed_in);
+            l.set_jellyfin(jellyfin);
+            l.set_plex(plex);
+        });
+        self.reload();
+    }
+
+    // ---- Plex ----
+
+    fn account(&self) -> Account {
+        Account::new(&store::address("KPLAYER_PLEX_URL", PLEX_TV), self.device())
+    }
+
+    /// Shows a code and waits until it has been typed at plex.tv/link.
+    fn begin_plex(&mut self) {
+        self.abandon_sign_in();
+        let n = self.plex_sign_in.fetch_add(1, Ordering::Relaxed) + 1;
+        self.library(|l| {
+            l.set_plex_code("".into());
+            l.set_screen(Screen::Plex);
+        });
+        self.busy();
+        let (account, current) = (self.account(), self.plex_sign_in.clone());
+        self.spawn(move |tx| {
+            // Codes expire; then there is a new one.
+            loop {
+                let pin = match account.pin_start() {
+                    Ok(pin) => pin,
+                    Err(e) => return drop(tx.send(Msg::PlexCode(n, Err(e)))),
+                };
+                let _ = tx.send(Msg::PlexCode(n, Ok(pin.code.clone())));
+                loop {
+                    std::thread::sleep(QUICK_CONNECT_EVERY);
+                    if current.load(Ordering::Relaxed) != n {
+                        return;
+                    }
+                    match account.pin_poll(&pin) {
+                        Ok(None) | Err(Error::Network(_)) => {}
+                        Ok(Some(session)) => return drop(tx.send(Msg::PlexSignedIn(n, session))),
+                        Err(_) => break,
+                    }
+                }
+            }
+        });
+    }
+
+    /// Leaves the page with the code, if that is what is shown.
+    fn abandon_plex_code(&mut self) {
+        let shown = self.ui.upgrade().is_some_and(|ui| Library::get(&ui).get_screen() == Screen::Plex);
+        if shown {
+            self.plex_sign_in.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Leaves a sign-in to Jellyfin that was begun.
+    fn abandon_sign_in(&mut self) {
+        if self.server.take().is_some() {
+            self.sign_in.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Looks up where the servers of the account are.
+    fn find_plex(&mut self) {
+        let Some(session) = self.plex.clone() else { return };
+        let n = self.plex_sign_in.fetch_add(1, Ordering::Relaxed) + 1;
+        self.busy();
+        let account = self.account();
+        self.spawn(move |tx| drop(tx.send(Msg::PlexFound(n, account.servers(&session)))));
+    }
+
+    fn plex_found(&mut self, result: Result<Found>) {
+        match result {
+            Ok(found) => {
+                self.plex_problem = if !found.silent.is_empty() {
+                    Some(format!("Δεν απάντησε ο Plex server: {}", found.silent.join(", ")))
+                } else if found.clients.is_empty() {
+                    Some("Ο λογαριασμός Plex δεν έχει διαθέσιμο server.".into())
+                } else {
+                    None
+                };
+                self.sources.plex = found.clients;
+            }
+            Err(Error::Unauthorized) => self.leave_plex(Some("Η σύνδεση με το Plex έληξε. Συνδέσου ξανά.")),
+            Err(e) => self.plex_problem = Some(format!("Δεν βρέθηκαν οι Plex servers: {e}")),
+        }
+        self.arrived();
+    }
+
+    fn leave_plex(&mut self, why: Option<&str>) {
+        self.plex_sign_in.fetch_add(1, Ordering::Relaxed);
+        self.start += 1;
+        self.plex = None;
+        self.plex_problem = why.map(Into::into);
+        self.sources.plex.clear();
+        self.views.retain(|v| !v.id.starts_with(kplayer_plex::ID));
+        self.settings.forget_plex();
     }
 
     fn leave(&mut self, why: &str) {
-        self.client = None;
+        self.sources.jellyfin = None;
         self.offline = (!why.is_empty()).then(|| why.to_string());
-        self.views.clear();
+        self.views.retain(|v| v.id.starts_with(kplayer_plex::ID));
         self.start += 1;
         self.history.clear();
         self.settings.forget();
@@ -639,14 +887,12 @@ impl App {
 
     /// From the bar on the left: the way back leads to the home page.
     fn go(&mut self, id: &str) {
-        // Leaves a sign-in that was begun.
-        if self.server.take().is_some() {
-            self.sign_in.fetch_add(1, Ordering::Relaxed);
-        }
+        self.abandon_sign_in();
+        self.abandon_plex_code();
         self.library(|l| l.set_screen(Screen::Browse));
-        let place = match id {
-            "web" => Place::Web,
-            id => self.views.iter().find(|v| v.id == id).cloned().map_or(Place::Home, Place::Folder),
+        let place = match Site::ALL.into_iter().find(|s| s.id() == id) {
+            Some(site) => Place::Web(site),
+            None => self.views.iter().find(|v| v.id == id).cloned().map_or(Place::Home, Place::Folder),
         };
         if place == Place::Home {
             self.history.clear();
@@ -661,11 +907,16 @@ impl App {
         let place = |v: &Visit| match &v.place {
             Place::Home => Some("home".to_string()),
             Place::Folder(item) if self.views.iter().any(|v| v.id == item.id) => Some(item.id.clone()),
-            Place::Web => Some("web".into()),
+            Place::Web(site) => Some(site.id().into()),
             _ => None,
         };
         let current = self.history.iter().rev().find_map(place).unwrap_or_default();
-        let link = |id: &str, title: &str, icon| Link { id: id.into(), title: title.into(), icon, current: id == current };
+        let link = |id: &str, title: &str, icon| {
+            Link { id: id.into(), title: title.into(), icon, current: id == current, heading: "".into() }
+        };
+        // With several servers, their names stand above their libraries.
+        let several = self.sources.all().len() > 1;
+        let mut last = String::new();
         let mut links = vec![link("home", "Αρχική", LinkIcon::Home)];
         links.extend(self.views.iter().map(|v| {
             let icon = match v.collection_type.as_deref() {
@@ -673,9 +924,22 @@ impl App {
                 Some("tvshows") => LinkIcon::Tv,
                 _ => LinkIcon::Folder,
             };
-            link(&v.id, v.title(), icon)
+            let mut link = link(&v.id, v.title(), icon);
+            let from = self.sources.of(&v.id).map(|c| c.label()).unwrap_or_default();
+            if several && from != last {
+                link.heading = from.as_str().into();
+                last = from;
+            }
+            link
         }));
-        links.push(link("web", "YouTube", LinkIcon::Youtube));
+        links.extend(Site::ALL.map(|site| {
+            let mut link = link(site.id(), site.title(), site_icon(site));
+            // Otherwise they would seem to belong to the last server.
+            if several && site == Site::ALL[0] {
+                link.heading = "Σελίδες".into();
+            }
+            link
+        }));
         links
     }
 
@@ -688,6 +952,7 @@ impl App {
 
     fn visit(&mut self, place: Place) {
         self.keep_scroll();
+        self.web_url = None;
         self.history.push(Visit { place, page: None, scroll: 0.0 });
         self.show();
         self.reload();
@@ -696,35 +961,39 @@ impl App {
     fn reload(&mut self) {
         let Some(visit) = self.history.last() else { return };
         self.load += 1;
-        if visit.place == Place::Web {
+        if matches!(visit.place, Place::Web(_)) {
             return self.status("");
         }
-        let (n, place, client) = (self.load, visit.place.clone(), self.client.clone());
+        let (n, place, sources) = (self.load, visit.place.clone(), self.sources.clone());
         self.busy();
-        self.spawn(move |tx| drop(tx.send(Msg::Loaded(n, pages::fetch(client.as_ref(), &place)))));
+        self.spawn(move |tx| drop(tx.send(Msg::Loaded(n, pages::fetch(&sources, &place)))));
     }
 
-    fn failed(&mut self, error: Error) {
-        match error {
-            Error::Unauthorized => self.leave("Η σύνδεση έληξε. Συνδέσου ξανά."),
-            e => self.status(&format!("Κάτι πήγε στραβά: {e}")),
+    fn failed(&mut self, failure: Failure) {
+        self.incomplete = true;
+        match failure {
+            Failure { jellyfin: true, error: Error::Unauthorized } => self.leave("Η σύνδεση έληξε. Συνδέσου ξανά."),
+            Failure { error, .. } => self.status(&format!("Κάτι πήγε στραβά: {error}")),
         }
     }
 
-    fn loaded(&mut self, result: Result<Page>) {
+    fn loaded(&mut self, result: std::result::Result<Page, Failure>) {
         let mut page = match result {
             Ok(page) => page,
             Err(e) => return self.failed(e),
         };
+        let problem = page.problem.take();
+        self.incomplete = problem.is_some();
         if let Some(views) = page.views.take() {
             self.views = views;
             self.library(|l| l.set_links(ModelRc::new(VecModel::from(self.links()))));
         }
         let empty = page.top.is_none() && page.sections.is_empty();
         let Some(visit) = self.history.last() else { return };
-        let welcome = visit.place == Place::Home && empty && self.client.is_none();
-        let nothing = if empty && !welcome { "Δεν βρέθηκε τίποτα." } else { "" };
-        self.status(self.offline.as_deref().unwrap_or(nothing));
+        let welcome = visit.place == Place::Home && empty && self.sources.is_empty() && self.plex.is_none();
+        let nothing = if empty && !welcome && !self.sources.is_empty() { "Δεν βρέθηκε τίποτα." } else { "" };
+        let problems: Vec<_> = [&self.offline, &self.plex_problem, &problem].into_iter().flatten().map(String::as_str).collect();
+        self.status(&if problems.is_empty() { nothing.to_string() } else { problems.join(" · ") });
         self.library(|l| l.set_welcome(welcome));
         if self.history.last().is_some_and(|v| v.page.as_ref() != Some(&page)) {
             // Keep the place in the list when refreshing what is already shown.
@@ -791,15 +1060,31 @@ impl App {
         }
         let can_go_back = self.history.len() > 1;
         let links = self.links();
-        let web = self.on_web();
-        let signed_in = self.client.is_some();
+        let web = self.site().is_some();
+        let youtube = self.site() == Some(Site::Youtube);
+        let is_search = |v: &Visit| matches!(v.place, Place::Search(_));
+        let from_search = web && self.history.iter().rev().nth(1).is_some_and(is_search);
+        let elsewhere: Vec<Link> = match self.history.last().is_some_and(is_search) {
+            true => Site::ALL.map(site_link).into(),
+            false => Vec::new(),
+        };
+        let signed_in = !self.sources.is_empty();
+        let (jellyfin, plex) = (self.sources.jellyfin.is_some(), self.plex.is_some());
         let first = self.history.last().is_some_and(|v| v.page.is_none());
         self.library(|l| {
             l.set_page_title(title.into());
             l.set_can_go_back(can_go_back);
             l.set_links(ModelRc::new(VecModel::from(links)));
             l.set_web(web);
+            l.set_youtube(youtube);
+            if !youtube && l.get_download_stage() == DownloadStage::Choose {
+                l.set_download_stage(DownloadStage::None);
+            }
+            l.set_from_search(from_search);
+            l.set_elsewhere(ModelRc::new(VecModel::from(elsewhere)));
             l.set_signed_in(signed_in);
+            l.set_jellyfin(jellyfin);
+            l.set_plex(plex);
             if first {
                 l.set_welcome(false);
             }
@@ -847,7 +1132,7 @@ impl App {
             Top::Hero { item, .. } => large_picture(item),
         };
         if let Some(wanted) = wanted {
-            header.image = self.images.want(self.client.as_ref(), &wanted).unwrap_or_default();
+            header.image = self.images.want(self.sources.of(&wanted.image.item_id), &wanted).unwrap_or_default();
             self.slots.entry(wanted).or_default().push(Slot::Header);
         }
         header
@@ -870,7 +1155,7 @@ impl App {
         let mut wanted: Vec<_> = [Layout::Posters, Layout::Wide].iter().filter_map(|l| picture(item, *l)).collect();
         wanted.dedup();
         for image in wanted.into_iter().filter(|i| self.slots.contains_key(i)).collect::<Vec<_>>() {
-            if let Some(ready) = self.images.want(self.client.as_ref(), &image) {
+            if let Some(ready) = self.images.want(self.sources.of(&image.image.item_id), &image) {
                 self.put_picture(&image, ready);
             }
         }
@@ -909,35 +1194,126 @@ impl App {
         }
     }
 
-    fn on_web(&self) -> bool {
-        self.history.last().is_some_and(|v| v.place == Place::Web)
+    /// The site that is open, if any.
+    fn site(&self) -> Option<Site> {
+        match self.history.last()?.place {
+            Place::Web(site) => Some(site),
+            _ => None,
+        }
     }
 
-    /// Shows, moves or hides the page of YouTube. Called on every tick.
+    /// The page of the site that is open.
+    fn web(&self) -> Option<&Web> {
+        let site = self.site()?;
+        self.webs.iter().find(|w| w.site() == site)
+    }
+
+    /// Shows, moves or hides the pages of the sites. Called on every tick.
     pub fn arrange_web(&mut self, video: &slint::Window, controls: &ControlsWindow) {
         let library = Library::get(controls);
-        let wanted = self.on_web() && library.get_screen() == Screen::Browse && !Player::get(controls).get_has_file();
-        if !wanted {
+        let free = library.get_screen() == Screen::Browse && !Player::get(controls).get_has_file();
+        let wanted = self.site().filter(|_| free);
+        // First the one that was left, so that the next one gets the keyboard.
+        for web in self.webs.iter_mut().filter(|w| Some(w.site()) != wanted && w.is_visible()) {
+            if web.is_full() {
+                video.set_fullscreen(false);
+            }
+            self.web_full = false;
+            web.arrange(controls.window(), false, false, false);
+        }
+        let Some(site) = wanted else {
             self.web_in = 6;
             self.web_full = false;
-        } else if self.web.is_none() && !self.web_failed {
+            return;
+        };
+        if self.webs.iter().any(|w| w.site() == site) {
+            self.web_in = 6;
+        } else if !self.web_failed {
             if self.web_in > 0 {
                 self.web_in -= 1;
                 return;
             }
-            match Web::new(controls.window(), &self.tx) {
-                Ok(web) => self.web = Some(web),
+            let url = self.web_url.take().unwrap_or_else(|| site.home().into());
+            match Web::new(site, &url, controls.window(), &self.tx) {
+                Ok(web) => self.webs.push(web),
                 Err(e) => {
                     self.web_failed = true;
                     self.status(&format!("Δεν άνοιξε η σελίδα: {e}"));
                 }
             }
         }
-        let Some(web) = &mut self.web else { return };
-        if (wanted || web.is_visible()) && web.is_full() != self.web_full {
+        let Some(web) = self.webs.iter_mut().find(|w| w.site() == site) else { return };
+        if web.is_full() != self.web_full {
             video.set_fullscreen(self.web_full);
         }
-        web.arrange(controls.window(), wanted, self.web_full);
+        let stage = library.get_download_stage();
+        web.arrange(controls.window(), true, self.web_full, stage != DownloadStage::None);
+        if stage == DownloadStage::Choose {
+            // The user may go on to another video meanwhile.
+            let target = Target::of(&web.url());
+            library.set_download_ready(target.is_some());
+            library.set_download_list(target.is_some_and(|t| t.has_both()));
+        }
+    }
+
+    // ---- Saving videos ----
+
+    fn download_stage(&self, stage: DownloadStage) {
+        self.library(|l| l.set_download_stage(stage));
+    }
+
+    fn download_folder(&self) -> PathBuf {
+        match self.settings.downloads.as_str() {
+            "" => download::usual_folder(),
+            folder => folder.into(),
+        }
+    }
+
+    fn show_download_folder(&self) {
+        let folder = self.download_folder();
+        let name = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy().into_owned();
+        self.library(|l| {
+            l.set_download_folder(folder.to_string_lossy().as_ref().into());
+            l.set_download_folder_name(name.into());
+        });
+    }
+
+    fn start_download(&mut self, quality: Quality, whole: bool) {
+        let Some(target) = self.web().and_then(|w| Target::of(&w.url())) else { return };
+        self.downloads += 1;
+        self.downloaded.clear();
+        self.download = Some(Job::start(self.downloads, &target, whole, quality, self.download_folder(), &self.tx));
+        self.download_update(download::Update::Status("Ξεκινάει…".into(), None));
+        self.download_stage(DownloadStage::Running);
+    }
+
+    fn download_update(&mut self, update: download::Update) {
+        match update {
+            download::Update::Status(text, share) => self.library(|l| {
+                l.set_download_text(text.into());
+                l.set_download_share(share.unwrap_or(0.0));
+            }),
+            download::Update::File(path) => self.downloaded.push(path),
+            download::Update::Done(problem) => {
+                self.download = None;
+                let saved = match self.downloaded.as_slice() {
+                    [] => String::new(),
+                    [file] => format!("Κατέβηκε: {}", file.file_name().unwrap_or_default().to_string_lossy()),
+                    files => format!("Κατέβηκαν {} αρχεία.", files.len()),
+                };
+                let text = match problem {
+                    Some(problem) if saved.is_empty() => problem,
+                    Some(problem) => format!("{saved} Όχι όλα: {problem}"),
+                    None if saved.is_empty() => "Δεν βρέθηκε τίποτα για κατέβασμα.".into(),
+                    None => saved,
+                };
+                self.library(|l| {
+                    l.set_download_text(text.into());
+                    l.set_download_saved(!self.downloaded.is_empty());
+                    l.set_download_stage(DownloadStage::Done);
+                });
+            }
+        }
     }
 
     // ---- Playing ----
@@ -946,7 +1322,7 @@ impl App {
         if let (Some(path), Some(mpv)) = (files::path(&item), mpv) {
             return self.open_file(mpv, path, Vec::new());
         }
-        let Some(client) = self.client.clone() else { return };
+        let Some(client) = self.sources.of(&item.id) else { return };
         if !self.starting_next {
             self.keep_translating = None;
         }
@@ -1147,12 +1523,9 @@ impl App {
         let c = client.clone();
         self.spawn({
             let (client, id) = (client.clone(), item.id.clone());
-            move |tx| match client.item(&id) {
-                Ok(full) => {
-                    if let Some(info) = full.trickplay_for(&source) {
-                        let _ = tx.send(Msg::Trickplay(n, client, info));
-                    }
-                }
+            move |tx| match client.previews(&id, &source) {
+                Ok(Some(info)) => drop(tx.send(Msg::Trickplay(n, client, info))),
+                Ok(None) => {}
                 Err(e) => eprintln!("previews: {e}"),
             }
         });
@@ -1195,7 +1568,7 @@ impl App {
         self.status("");
         self.finish(mpv);
         self.waiting_subs.clear();
-        let Some(client) = self.client.clone() else { return };
+        let Some(client) = self.sources.of(&item.id) else { return };
         let title = match (&item.series_name, item.episode_code()) {
             (Some(series), Some(code)) => format!("{series} {code} · {}", item.title()),
             _ => item.title().to_string(),
@@ -1318,14 +1691,28 @@ impl App {
     /// Tells the server where playback stopped before the program exits.
     pub fn shut_down(&mut self, mpv: Option<&Mpv>) {
         self.stopped();
+        self.download = None;
         if let Some(volume) = mpv.and_then(|m| m.get_f64("volume")) {
             self.settings.volume = volume;
         }
         self.settings.save();
-        self.web = None;
+        self.webs.clear();
         self.reports = None;
         let _ = self.reports_done.recv_timeout(Duration::from_secs(3));
     }
+}
+
+fn site_icon(site: Site) -> LinkIcon {
+    match site {
+        Site::Youtube => LinkIcon::Youtube,
+        Site::Netflix => LinkIcon::Netflix,
+        Site::Disney => LinkIcon::Disney,
+        Site::Stremio => LinkIcon::Stremio,
+    }
+}
+
+fn site_link(site: Site) -> Link {
+    Link { id: site.id().into(), title: site.title().into(), icon: site_icon(site), ..Default::default() }
 }
 
 #[cfg(test)]

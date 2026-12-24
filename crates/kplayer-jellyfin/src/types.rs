@@ -261,6 +261,8 @@ pub struct Stream {
     pub embedded_languages: Vec<String>,
     /// Addresses of the text of each subtitle inside the video, in order.
     pub embedded: Vec<String>,
+    /// Seconds, for servers that want to hear it with every report; otherwise 0.
+    pub duration: f64,
 }
 
 pub fn is_greek(language: &str) -> bool {
@@ -314,6 +316,7 @@ mod tests {
                 .collect(),
             embedded_languages: embedded.iter().map(|l| l.to_string()).collect(),
             embedded: Vec::new(),
+            duration: 0.0,
         }
     }
 

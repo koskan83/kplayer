@@ -85,7 +85,14 @@ jobs:
           (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" > /dev/null
       - name: Test and build
         working-directory: android
-        run: ./gradlew testDebugUnitTest assembleDebug -Pkplayer.abis=arm64-v8a
+        shell: bash
+        run: ./gradlew testDebugUnitTest assembleDebug --continue -Pkplayer.abis=arm64-v8a 2>&1 | tee "$RUNNER_TEMP/gradle.log"
+      - name: Show what went wrong
+        if: failure()
+        run: |
+          why=$(grep -E -A6 'FAILED$|^error|^e: |What went wrong' "$RUNNER_TEMP/gradle.log" | head -c 3500)
+          why=${why//'%'/'%25'}; why=${why//$'\r'/}; why=${why//$'\n'/'%0A'}
+          echo "::error title=Android::$why"
 
   audit:
     name: Known weaknesses

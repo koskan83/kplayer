@@ -1,166 +1,9 @@
-import { ListView, LineEdit, Button, Spinner } from "std-widgets.slint";
-
-export struct Card {
-    id: string,
-    title: string,
-    subtitle: string,
-    image: image,
-    progress: float,
-    played: bool,
-}
-
-export struct CardRow {
-    title: string,
-    cards: [Card],
-    // Landscape pictures (episodes, libraries) instead of posters.
-    wide: bool,
-    // The block at the top of a page.
-    header: bool,
-}
-
-export enum HeaderKind { title, hero }
-
-export struct Header {
-    kind: HeaderKind,
-    title: string,
-    meta: string,
-    overview: string,
-    image: image,
-    play-text: string,
-    play-id: string,
-    can-restart: bool,
-    // Only for what the home page suggests: the reason, and the page that tells more.
-    why: string,
-    more-id: string,
-}
-
-export enum LinkIcon { home, film, tv, folder, youtube, netflix, disney, stremio }
-
-// An entry of the bar on the left.
-export struct Link {
-    id: string,
-    title: string,
-    icon: LinkIcon,
-    current: bool,
-    // The server, above the first of its libraries.
-    heading: string,
-}
-
-export enum DownloadStage { none, choose, running, done }
-
-export enum Screen { browse, connect, login, plex }
-
-export global Library {
-    in property <Screen> screen: Screen.browse;
-    in property <bool> busy;
-    in property <string> status;
-    in property <string> server-url;
-    in property <string> server-name;
-    in property <string> user-name;
-    in property <string> code;
-    in property <string> plex-code;
-
-    in property <string> page-title;
-    in property <bool> can-go-back;
-    in property <[CardRow]> rows;
-    in property <Header> header;
-    in-out property <length> scroll;
-    in property <[Link]> links;
-    // Some server is there.
-    in property <bool> signed-in;
-    in property <bool> jellyfin;
-    in property <bool> plex;
-    // The page of a site is on screen, below the bar.
-    in property <bool> web;
-    in property <bool> youtube;
-
-    // The line about saving a video.
-    in-out property <DownloadStage> download-stage;
-    // There is a video on the page, or a list next to it.
-    in property <bool> download-ready;
-    in property <bool> download-list;
-    in-out property <int> download-quality;
-    in-out property <bool> download-whole;
-    in property <string> download-folder;
-    in property <string> download-folder-name;
-    in property <string> download-text;
-    in property <float> download-share;
-    in property <bool> download-saved;
-    // It was opened from the results of a search.
-    in property <bool> from-search;
-    // Sites that can be asked the same, while results are on screen.
-    in property <[Link]> elsewhere;
-    // Nothing to show yet: the ways to begin are offered instead.
-    in property <bool> welcome;
-
-    callback connect(string);
-    callback change-server();
-    callback sign-in(string, string);
-    callback sign-out();
-    callback go(string);
-    callback web-step(bool);
-    callback begin-sign-in();
-    callback begin-plex();
-    callback open-plex-link();
-    callback sign-out-plex();
-    callback back();
-    callback refresh();
-    callback search(string);
-    callback search-site(string);
-    callback open(string);
-    callback play(string, bool);
-    callback need-image(string);
-    callback open-file();
-    callback begin-download();
-    callback start-download(int, bool);
-    callback close-download();
-    callback pick-download-folder(string);
-    callback show-download();
-    callback play-download();
-}
-
-component Action inherits Rectangle {
-    in property <string> text;
-    in property <bool> primary;
-    callback clicked <=> touch.clicked;
-    height: 36px;
-    horizontal-stretch: 0;
-    border-radius: 6px;
-    background: root.primary ? (touch.has-hover ? #6bb2ff : #4da3ff) : (touch.has-hover ? #ffffff30 : #ffffff14);
-    accessible-role: button;
-    accessible-label: root.text;
-    accessible-action-default => { touch.clicked(); }
-    HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 14px;
-        Text { text: root.text; color: root.primary ? black : white; font-size: 14px; vertical-alignment: center; }
-    }
-    touch := TouchArea { mouse-cursor: pointer; }
-}
-
-// One of a few choices, or something that is on or off.
-component Choice inherits Rectangle {
-    in property <string> text;
-    in property <bool> chosen;
-    callback clicked <=> touch.clicked;
-    height: 36px;
-    horizontal-stretch: 0;
-    border-radius: 6px;
-    border-width: 1px;
-    border-color: root.chosen ? #4da3ff : #ffffff30;
-    background: root.chosen ? #4da3ff30 : touch.has-hover ? #ffffff14 : transparent;
-    accessible-role: button;
-    accessible-label: root.text;
-    accessible-checkable: true;
-    accessible-checked: root.chosen;
-    accessible-action-default => { touch.clicked(); }
-    HorizontalLayout {
-        padding-left: 11px;
-        padding-right: 11px;
-        Text { text: root.text; color: root.chosen ? white : #ffffffc0; font-size: 14px; vertical-alignment: center; }
-    }
-    touch := TouchArea { mouse-cursor: pointer; }
-}
+import { ScrollView, ComboBox, Spinner } from "std-widgets.slint";
+import { Library, Card, CardRow, RowKind, Header, HeaderKind, Link, LinkIcon, DownloadStage, Screen, Icons } from "library-model.slint";
+import { Action, Choice, Field, Line, Reach, Ring } from "library-parts.slint";
+import { Sizes, RowView, HeroView, HeaderView } from "library-cards.slint";
+import { SettingsView } from "library-settings.slint";
+export { Library, Card, CardRow, RowKind, Header, HeaderKind, Link, LinkIcon, DownloadStage, Screen }
 
 // Saving a video: what to save, then how it goes. The height must match STRIP in web.rs.
 component DownloadStrip inherits Rectangle {
@@ -220,142 +63,8 @@ component DownloadStrip inherits Rectangle {
     }
 }
 
-component CardView {
-    in property <Card> card;
-    in property <bool> wide;
-    property <length> picture-height: root.wide ? 144px : 240px;
-    width: root.wide ? 256px : 160px;
-    height: root.picture-height + 48px;
-    accessible-role: button;
-    accessible-label: card.title;
-    accessible-action-default => { touch.clicked(); }
-
-    // Pictures are fetched only for cards that come into existence, i.e. are scrolled to.
-    property <string> id: card.id;
-    init => { Library.need-image(root.id); }
-    changed id => { Library.need-image(root.id); }
-
-    picture := Rectangle {
-        y: 0;
-        height: root.picture-height;
-        border-radius: 8px;
-        clip: true;
-        background: #1f242e;
-        Text { text: card.title; color: #ffffff60; width: parent.width - 16px; wrap: word-wrap; horizontal-alignment: center; }
-        Image { width: 100%; height: 100%; source: card.image; image-fit: cover; }
-        if touch.has-hover: Rectangle { background: #ffffff20; }
-        if card.played: Rectangle {
-            x: parent.width - 32px; y: 8px; width: 24px; height: 24px; border-radius: 12px; background: #2ea043;
-            Text { text: "✓"; color: white; }
-        }
-        if card.progress > 0: Rectangle {
-            y: parent.height - 5px; height: 5px; background: #000000a0;
-            Rectangle { x: 0; width: parent.width * card.progress; background: #4da3ff; }
-        }
-    }
-    Text { x: 0; y: root.picture-height + 6px; width: 100%; text: card.title; color: white; font-size: 13px; overflow: elide; }
-    Text { x: 0; y: root.picture-height + 25px; width: 100%; text: card.subtitle; color: #ffffff90; font-size: 12px; overflow: elide; }
-    touch := TouchArea { mouse-cursor: pointer; clicked => { Library.open(card.id); } }
-}
-
-// What the home page suggests first.
-component HeroView inherits Rectangle {
-    height: 400px;
-    clip: true;
-    Image { width: 100%; height: 100%; source: Library.header.image; image-fit: cover; vertical-alignment: top; }
-    Rectangle { background: @linear-gradient(90deg, #0e1015f0 0%, #0e1015b0 40%, #0e101500 80%); }
-    Rectangle { background: @linear-gradient(180deg, #0e101500 45%, #0e1015 100%); }
-    VerticalLayout {
-        x: 0;
-        width: Math.min(root.width, 640px);
-        padding: 24px;
-        padding-bottom: 28px;
-        spacing: 10px;
-        alignment: end;
-        Text { text: Library.header.why; color: #8cc4ff; font-size: 14px; font-weight: 600; }
-        Text { text: Library.header.title; color: white; font-size: 38px; font-weight: 700; wrap: word-wrap; overflow: elide; max-height: 104px; }
-        if Library.header.meta != "": Text { text: Library.header.meta; color: #ffffffc0; font-size: 14px; overflow: elide; }
-        if Library.header.overview != "": Text { text: Library.header.overview; color: #ffffffc0; font-size: 14px; wrap: word-wrap; overflow: elide; max-height: 60px; }
-        HorizontalLayout {
-            alignment: start;
-            spacing: 8px;
-            padding-top: 6px;
-            Action { primary: true; text: Library.header.play-text; clicked => { Library.play(Library.header.play-id, false); } }
-            if Library.header.can-restart: Action { text: "Από την αρχή"; clicked => { Library.play(Library.header.play-id, true); } }
-            if Library.header.more-id != "": Action { text: "Περισσότερα"; clicked => { Library.open(Library.header.more-id); } }
-        }
-    }
-}
-
-component HeaderView inherits HorizontalLayout {
-    padding: 24px;
-    spacing: 24px;
-    VerticalLayout {
-        alignment: start;
-        Rectangle {
-            width: 200px; height: 300px; border-radius: 8px; clip: true; background: #1f242e;
-            Image { width: 100%; height: 100%; source: Library.header.image; image-fit: cover; }
-        }
-    }
-    VerticalLayout {
-        alignment: start;
-        spacing: 12px;
-        horizontal-stretch: 1;
-        Text { text: Library.header.title; color: white; font-size: 28px; font-weight: 600; wrap: word-wrap; }
-        Text { text: Library.header.meta; color: #ffffffa0; font-size: 14px; }
-        HorizontalLayout {
-            alignment: start;
-            spacing: 8px;
-            if Library.header.play-id != "": Action {
-                primary: true;
-                text: Library.header.play-text;
-                clicked => { Library.play(Library.header.play-id, false); }
-            }
-            if Library.header.can-restart: Action {
-                text: "Από την αρχή";
-                clicked => { Library.play(Library.header.play-id, true); }
-            }
-        }
-        Text { text: Library.header.overview; color: #ffffffd0; font-size: 14px; wrap: word-wrap; }
-    }
-}
-
-component RowView inherits VerticalLayout {
-    in property <CardRow> data;
-    property <length> card-height: root.data.wide ? 192px : 288px;
-    property <bool> overflows: cards.preferred-width > strip.width;
-    if data.header && Library.header.kind == HeaderKind.title: HeaderView { }
-    if data.header && Library.header.kind == HeaderKind.hero: HeroView { }
-    if !data.header && data.title != "": HorizontalLayout {
-        height: 44px;
-        padding-left: 24px;
-        padding-right: 24px;
-        spacing: 6px;
-        Text { text: data.title; color: white; font-size: 18px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
-        if root.overflows: VerticalLayout { alignment: center; Action { text: "‹"; clicked => { strip.move(0.8); } } }
-        if root.overflows: VerticalLayout { alignment: center; Action { text: "›"; clicked => { strip.move(-0.8); } } }
-    }
-    strip := Flickable {
-        height: data.header ? 0px : root.card-height + 12px;
-        content-width: Math.max(self.width, cards.preferred-width);
-        content-height: self.height;
-        interactive: false;
-        function move(pages: float) {
-            self.content-x = Math.clamp(self.content-x + self.width * pages, self.width - self.content-width, 0px);
-        }
-        animate content-x { duration: 200ms; easing: ease-out; }
-        cards := HorizontalLayout {
-            padding-left: 24px;
-            padding-right: 24px;
-            spacing: 16px;
-            alignment: start;
-            for card in data.cards: CardView { card: card; wide: data.wide; }
-        }
-    }
-}
-
 component Panel inherits Rectangle {
-    width: 420px;
+    width: 440px;
     height: content.preferred-height;
     border-radius: 12px;
     background: #1b1f27;
@@ -366,83 +75,155 @@ component Panel inherits Rectangle {
     }
 }
 
-component Line inherits Text { color: #ffffffc0; font-size: 14px; wrap: word-wrap; }
-
 component SideLink inherits Rectangle {
     in property <image> icon;
     in property <string> text;
     in property <bool> current;
     in property <bool> narrow;
-    callback clicked <=> touch.clicked;
+    in property <bool> inside;
+    in property <bool> hidden;
+    in property <bool> ring;
+    callback toggle-hidden();
+    callback clicked();
+    property <bool> over-eye;
+    // The button that hides it, or shows it again.
+    property <bool> eye: root.inside && !root.narrow && (root.hidden || touch.has-hover || root.over-eye || root.ring);
+    property <length> indent: root.inside && !root.narrow ? 20px : 0px;
     height: 40px;
     border-radius: 8px;
-    background: root.current ? #4da3ff28 : touch.has-hover ? #ffffff14 : transparent;
+    background: root.current ? #4da3ff28 : touch.has-hover || root.over-eye ? #ffffff14 : transparent;
     accessible-role: button;
     accessible-label: root.text;
-    accessible-action-default => { touch.clicked(); }
-    Image { x: 12px; width: 20px; height: 20px; source: root.icon; colorize: root.current ? #8cc4ff : #ffffffc0; }
+    accessible-action-default => { root.clicked(); }
+    Image { x: 12px + root.indent; width: 20px; height: 20px; source: root.icon; colorize: root.current ? #8cc4ff : #ffffffc0; }
     if !root.narrow: Text {
-        x: 44px; width: parent.width - 52px;
-        text: root.text; color: root.current ? white : #ffffffc0; font-size: 14px; overflow: elide;
+        x: 44px + root.indent; width: parent.width - 52px - root.indent - (root.eye ? 28px : 0px);
+        text: root.text; color: root.current ? white : root.hidden ? #ffffff80 : #ffffffc0; font-size: 14px; overflow: elide;
     }
-    touch := TouchArea { mouse-cursor: pointer; }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { Library.keyboard = false; root.clicked(); } }
+    // Kept in place and only made clear, so that the pointer can move onto it.
+    if root.inside && !root.narrow: Rectangle {
+        x: parent.width - 36px; width: 36px;
+        opacity: root.eye ? 1 : 0;
+        accessible-role: button;
+        accessible-label: (root.hidden ? "Εμφάνιση: " : "Απόκρυψη: ") + root.text;
+        accessible-action-default => { root.toggle-hidden(); }
+        Image {
+            width: 18px; height: 18px; colorize: over.has-hover ? white : #ffffff80;
+            source: root.hidden ? @image-url("icons/eye.svg") : @image-url("icons/hide.svg");
+        }
+        over := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.toggle-hidden(); }
+            changed has-hover => { root.over-eye = self.has-hover; }
+        }
+    }
+    if root.ring: Ring { gap: -1px; radius: 8px; }
 }
 
 component SideBar inherits Rectangle {
     in property <bool> narrow;
     background: #14171e;
+    // The entry that the keyboard is on: the links, then the two below them.
+    property <int> at;
+    property <int> count: Library.links.length + 2;
+    property <bool> shown: keys.has-focus && Library.keyboard;
+    public function take() { keys.focus(); }
+    function press(n: int) {
+        if (n < Library.links.length) { Library.go(Library.links[n].id); }
+        else if (n == Library.links.length) { Library.open-file(); }
+        else { Library.go("settings"); }
+    }
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == Key.UpArrow) { root.at = Math.max(root.at - 1, 0); return accept; }
+            if (e.text == Key.DownArrow) { root.at = Math.min(root.at + 1, root.count - 1); return accept; }
+            if (e.text == Key.Home) { root.at = 0; return accept; }
+            if (e.text == Key.End) { root.at = root.count - 1; return accept; }
+            if (e.text == Key.RightArrow) { Library.wants-page += 1; return accept; }
+            if (e.text == Key.Return || e.text == " ") { root.press(root.at); return accept; }
+            if (e.text == Key.Delete && root.at < Library.links.length && Library.links[root.at].inside) {
+                Library.toggle-hidden(Library.links[root.at].id);
+                return accept;
+            }
+            reject
+        }
+    }
     VerticalLayout {
         padding: 12px;
         spacing: 4px;
-        Text {
+        Rectangle {
             height: 44px;
-            text: root.narrow ? "k" : "kplayer";
-            color: white; font-size: 20px; font-weight: 700;
-            vertical-alignment: center;
-            horizontal-alignment: root.narrow ? center : left;
+            Image { x: 8px; width: 28px; height: 28px; source: @image-url("icons/kplayer.svg"); }
+            if !root.narrow: Text {
+                x: 44px;
+                text: "kplayer";
+                color: white; font-size: 20px; font-weight: 700;
+            }
         }
         // Many libraries or a low window: this part gives way, not the buttons below it.
-        Flickable {
+        Rectangle {
             vertical-stretch: 1;
             min-height: 40px;
-            content-height: links.preferred-height;
-            links := VerticalLayout {
-                spacing: 4px;
-                alignment: start;
-                for link in Library.links: VerticalLayout {
-                    if link.heading != "" && !root.narrow: Text {
-                        height: 28px; text: link.heading; color: #ffffff80; font-size: 12px; font-weight: 600;
-                        vertical-alignment: bottom; overflow: elide;
-                    }
-                    if link.heading != "" && root.narrow: Rectangle { height: 9px; Rectangle { height: 1px; background: #ffffff20; } }
-                    SideLink {
-                        narrow: root.narrow;
-                        text: link.title;
-                        current: link.current && Library.screen == Screen.browse;
-                        icon: link.icon == LinkIcon.home ? @image-url("icons/home.svg")
-                            : link.icon == LinkIcon.film ? @image-url("icons/film.svg")
-                            : link.icon == LinkIcon.tv ? @image-url("icons/tv.svg")
-                            : link.icon == LinkIcon.youtube ? @image-url("icons/youtube.svg")
-                            : link.icon == LinkIcon.netflix ? @image-url("icons/netflix.svg")
-                            : link.icon == LinkIcon.disney ? @image-url("icons/disney.svg")
-                            : link.icon == LinkIcon.stremio ? @image-url("icons/stremio.svg")
-                            : @image-url("icons/folder.svg");
-                        clicked => { Library.go(link.id); }
+            bar := Flickable {
+                content-height: links.preferred-height;
+                function reveal(y: length, height: length) {
+                    if (y + self.content-y < 0) { self.content-y = -y; }
+                    else if (y + height + self.content-y > self.height) { self.content-y = self.height - y - height; }
+                }
+                links := VerticalLayout {
+                    spacing: 4px;
+                    alignment: start;
+                    for link[i] in Library.links: entry := VerticalLayout {
+                        property <bool> ring: root.shown && root.at == i;
+                        changed ring => { if (self.ring) { bar.reveal(self.y, self.height); } }
+                        if link.heading != "" && !root.narrow: Rectangle {
+                            height: 40px;
+                            property <bool> server: link.heading-icon != LinkIcon.none;
+                            if self.server: Image { x: 12px; y: 13px; width: 20px; height: 20px; colorize: #4da3ff; source: Icons.of(link.heading-icon); }
+                            Text {
+                                x: parent.server ? 44px : 12px; y: 13px; width: parent.width - self.x - 8px; height: 20px;
+                                text: link.heading; color: parent.server ? white : #ffffff80;
+                                font-size: parent.server ? 14px : 12px; font-weight: 700;
+                                vertical-alignment: center; overflow: elide;
+                            }
+                        }
+                        if link.heading != "" && root.narrow: Rectangle { height: 9px; Rectangle { height: 1px; background: #ffffff20; } }
+                        SideLink {
+                            narrow: root.narrow;
+                            inside: link.inside;
+                            hidden: link.hidden;
+                            ring: entry.ring;
+                            toggle-hidden => { Library.toggle-hidden(link.id); }
+                            text: link.title;
+                            current: link.current && Library.screen == Screen.browse;
+                            icon: Icons.of(link.icon);
+                            clicked => { root.at = i; Library.go(link.id); }
+                        }
                     }
                 }
             }
+            // There is more above or below.
+            property <bool> above: bar.content-y < -1px;
+            property <bool> below: bar.content-height + bar.content-y > bar.height + 1px;
+            if self.above: Rectangle { y: 0; height: 28px; background: @linear-gradient(180deg, #14171e 0%, #14171e00 100%); }
+            if self.below: Rectangle {
+                y: parent.height - self.height; height: 44px;
+                background: @linear-gradient(0deg, #14171e 20%, #14171e00 100%);
+                Image { y: parent.height - self.height; width: 16px; height: 16px; source: @image-url("icons/down.svg"); colorize: #ffffffa0; }
+            }
+            if bar.content-height > bar.height: Rectangle {
+                x: parent.width + 5px; width: 3px; border-radius: 1.5px; background: #ffffff40;
+                height: parent.height * parent.height / bar.content-height;
+                y: -bar.content-y * parent.height / bar.content-height;
+            }
         }
-        SideLink { narrow: root.narrow; icon: @image-url("icons/open.svg"); text: "Άνοιγμα αρχείου"; clicked => { Library.open-file(); } }
-        if Library.jellyfin: SideLink { narrow: root.narrow; icon: @image-url("icons/leave.svg"); text: "Αποσύνδεση Jellyfin"; clicked => { Library.sign-out(); } }
-        if !Library.jellyfin: SideLink {
-            narrow: root.narrow; icon: @image-url("icons/server.svg"); text: "Σύνδεση Jellyfin";
-            current: Library.screen == Screen.connect || Library.screen == Screen.login;
-            clicked => { Library.begin-sign-in(); }
-        }
-        if Library.plex: SideLink { narrow: root.narrow; icon: @image-url("icons/leave.svg"); text: "Αποσύνδεση Plex"; clicked => { Library.sign-out-plex(); } }
-        if !Library.plex: SideLink {
-            narrow: root.narrow; icon: @image-url("icons/plex.svg"); text: "Σύνδεση Plex"; current: Library.screen == Screen.plex;
-            clicked => { Library.begin-plex(); }
+        SideLink { narrow: root.narrow; ring: root.shown && root.at == root.count - 2; icon: @image-url("icons/open.svg"); text: "Άνοιγμα αρχείου"; clicked => { root.press(root.count - 2); } }
+        SideLink {
+            narrow: root.narrow; ring: root.shown && root.at == root.count - 1; icon: @image-url("icons/settings.svg"); text: "Ρυθμίσεις";
+            current: Library.settings && Library.screen == Screen.browse;
+            clicked => { root.press(root.count - 1); }
         }
     }
 }
@@ -452,162 +233,396 @@ component Tile inherits Rectangle {
     in property <image> icon;
     in property <string> title;
     in property <string> text;
-    callback clicked <=> touch.clicked;
-    height: 170px;
+    in property <int> index;
+    in property <bool> has-keyboard;
+    function press() { Library.begin(root.index); }
     border-radius: 12px;
     background: touch.has-hover ? #262c38 : #1a1e27;
     accessible-role: button;
     accessible-label: root.title;
-    accessible-action-default => { touch.clicked(); }
+    accessible-action-default => { root.press(); }
     VerticalLayout {
-        padding: 20px;
+        padding: root.text != "" ? 18px : 12px;
+        padding-left: root.text != "" ? 18px : 4px;
+        padding-right: self.padding-left;
         spacing: 8px;
-        alignment: start;
-        HorizontalLayout { alignment: start; Image { width: 32px; height: 32px; source: root.icon; colorize: #8cc4ff; } }
-        Text { text: root.title; color: white; font-size: 17px; font-weight: 600; }
-        if root.text != "": Text { text: root.text; color: #ffffffa0; font-size: 13px; wrap: word-wrap; }
+        alignment: root.text != "" ? start : center;
+        HorizontalLayout { alignment: root.text != "" ? start : center; Image { width: root.text != "" ? 32px : 26px; height: self.width; source: root.icon; colorize: #8cc4ff; } }
+        Text { text: root.title; color: white; font-size: root.text != "" ? 17px : 14px; font-weight: 600; overflow: elide; horizontal-alignment: root.text != "" ? start : center; }
+        if root.text != "": Text { text: root.text; color: #ffffffa0; font-size: 13px; wrap: word-wrap; overflow: elide; max-height: 54px; }
     }
-    touch := TouchArea { mouse-cursor: pointer; }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { Library.keyboard = false; root.press(); } }
+    if root.has-keyboard && Library.at-column == root.index: Ring { radius: 12px; }
 }
 
-component Welcome inherits VerticalLayout {
+component Welcome inherits ScrollView {
+    in property <bool> has-keyboard;
     // Room for the widest line, of three tiles.
-    in property <length> room;
-    property <length> tile-width: Math.clamp((root.room - 80px) / 3, 130px, 210px);
-    // Four of these are as wide as three of the others.
-    property <length> small-width: (3 * root.tile-width - 16px) / 4;
-    alignment: center;
-    spacing: 24px;
-    Text { text: "Τι θα δούμε;"; color: white; font-size: 32px; font-weight: 700; horizontal-alignment: center; }
-    HorizontalLayout {
+    property <length> tile-width: Math.clamp((root.visible-width - 80px) / 3, 130px, 210px);
+    // All of these, the television and the sites, are as wide as three of the others.
+    property <int> small-count: 1 + Library.services.length;
+    property <length> small-gap: root.small-count > 5 ? 8px : 16px;
+    property <length> small-width: Math.min(root.tile-width, (3 * root.tile-width + 32px - (root.small-count - 1) * root.small-gap) / root.small-count);
+    property <bool> low: root.visible-height < 480px;
+    content-width: self.visible-width;
+    content-height: Math.max(page.preferred-height, self.visible-height);
+    property <int> at: root.has-keyboard ? Library.at-column : 0;
+    changed at => { self.content-y = root.at > 2 ? Math.min(0px, self.visible-height - self.content-height) : 0px; }
+    page := VerticalLayout {
         alignment: center;
-        spacing: 8px;
-        everywhere := LineEdit { width: 3 * root.tile-width + 32px - find.width - 8px; height: 36px; placeholder-text: "Αναζήτηση παντού"; accepted(t) => { Library.search(t); } }
-        find := Action { width: 110px; primary: true; text: "Αναζήτηση"; clicked => { Library.search(everywhere.text); } }
-    }
-    VerticalLayout {
-        spacing: 16px;
+        padding-top: 16px;
+        padding-bottom: 24px;
+        spacing: root.low ? 16px : 24px;
+        Text { text: "Τι θα δούμε;"; color: white; font-size: root.low ? 26px : 32px; font-weight: 700; horizontal-alignment: center; }
         HorizontalLayout {
             alignment: center;
-            spacing: 16px;
-            Tile { width: root.tile-width; icon: @image-url("icons/server.svg"); title: "Jellyfin"; text: "Ταινίες και σειρές από τον server σου."; clicked => { Library.begin-sign-in(); } }
-            Tile { width: root.tile-width; icon: @image-url("icons/plex.svg"); title: "Plex"; text: "Ταινίες και σειρές από τους servers του λογαριασμού σου."; clicked => { Library.begin-plex(); } }
-            Tile { width: root.tile-width; icon: @image-url("icons/open.svg"); title: "Αρχείο"; text: "Βίντεο από τον υπολογιστή. Μπορείς και να το σύρεις εδώ."; clicked => { Library.open-file(); } }
+            spacing: 8px;
+            everywhere := Field {
+                width: 3 * root.tile-width + 32px - find.width - 8px; placeholder-text: "Αναζήτηση παντού"; accepted(t) => { Library.search(t); }
+                property <int> wanted: Library.wants-search;
+                changed wanted => { self.focus(); }
+            }
+            find := Action { width: 110px; primary: true; text: "Αναζήτηση"; clicked => { Library.search(everywhere.text); } }
         }
         HorizontalLayout {
             alignment: center;
             spacing: 16px;
-            Tile { width: root.small-width; height: 104px; icon: @image-url("icons/youtube.svg"); title: "YouTube"; clicked => { Library.go("youtube"); } }
-            Tile { width: root.small-width; height: 104px; icon: @image-url("icons/netflix.svg"); title: "Netflix"; clicked => { Library.go("netflix"); } }
-            Tile { width: root.small-width; height: 104px; icon: @image-url("icons/disney.svg"); title: "Disney+"; clicked => { Library.go("disney"); } }
-            Tile { width: root.small-width; height: 104px; icon: @image-url("icons/stremio.svg"); title: "Stremio"; clicked => { Library.go("stremio"); } }
+            Tile { index: 0; has-keyboard: root.has-keyboard; width: root.tile-width; height: root.low ? 150px : 170px; icon: @image-url("icons/server.svg"); title: "Jellyfin"; text: "Ταινίες και σειρές από τον server σου."; }
+            Tile { index: 1; has-keyboard: root.has-keyboard; width: root.tile-width; height: root.low ? 150px : 170px; icon: @image-url("icons/plex.svg"); title: "Plex"; text: "Ταινίες και σειρές από τους servers του λογαριασμού σου."; }
+            Tile { index: 2; has-keyboard: root.has-keyboard; width: root.tile-width; height: root.low ? 150px : 170px; icon: @image-url("icons/open.svg"); title: "Αρχείο"; text: "Βίντεο από τον υπολογιστή. Μπορείς και να το σύρεις εδώ."; }
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: root.small-gap;
+            Tile { index: 3; has-keyboard: root.has-keyboard; width: root.small-width; height: 92px; icon: @image-url("icons/live.svg"); title: "Τηλεόραση"; }
+            for site[i] in Library.services: Tile { index: 4 + i; has-keyboard: root.has-keyboard; width: root.small-width; height: 92px; icon: Icons.of(site.icon); title: site.title; }
         }
     }
+}
+
+// The cards of a page. Lines far from the screen keep their place and nothing else.
+component Page inherits ScrollView {
+    in property <bool> has-keyboard;
+    callback opened(int, int);
+    content-width: self.visible-width;
+    content-height: page.preferred-height;
+    content-y <=> Library.scroll;
+    function reveal(y: length, height: length) {
+        let top = Math.max(y - 8px, 0px);
+        if (top + self.content-y < 0 || height > self.visible-height) { self.content-y = -top; }
+        else if (y + height + self.content-y > self.visible-height) { self.content-y = self.visible-height - y - height; }
+    }
+    page := VerticalLayout {
+        alignment: start;
+        padding-bottom: 16px;
+        if Library.header.kind != HeaderKind.none: head := VerticalLayout {
+            property <bool> here: root.has-keyboard && Library.at-row < 0;
+            changed here => { if (self.here) { root.content-y = 0px; } }
+            if Library.header.kind == HeaderKind.title: HeaderView { has-keyboard: head.here; room: root.visible-width; }
+            if Library.header.kind == HeaderKind.hero: HeroView { has-keyboard: head.here; room: root.visible-height; }
+        }
+        for row[r] in Library.rows: slot := Rectangle {
+            height: Sizes.height(row.kind, root.visible-width) + (row.title != "" ? Sizes.heading : 0px);
+            property <bool> here: root.has-keyboard && Library.at-row == r;
+            changed here => { if (self.here) { root.reveal(self.y, self.height); } }
+            if self.y + self.height + root.content-y > -400px && self.y + root.content-y < root.visible-height + 400px: RowView {
+                x: 0; y: 0; width: parent.width; height: parent.height;
+                data: row; index: r; room: root.visible-width; has-keyboard: slot.here;
+                opened(c) => { root.opened(r, c); }
+            }
+        }
+    }
+}
+
+// The line above a library: its order, and what of it is shown.
+component Shelf inherits HorizontalLayout {
+    height: 48px;
+    padding-left: 24px;
+    padding-right: 24px;
+    padding-bottom: 12px;
+    spacing: 8px;
+    function changed-by-user() { Library.arrange(Library.sort, Library.genre, Library.unwatched); }
+    ComboBox { width: 170px; accessible-label: "Ταξινόμηση"; model: Library.sorts; current-index <=> Library.sort; selected => { root.changed-by-user(); } }
+    if Library.genres.length > 1: ComboBox { width: 170px; accessible-label: "Είδος"; model: Library.genres; current-index <=> Library.genre; selected => { root.changed-by-user(); } }
+    if Library.folder: Choice { text: "Στην αριστερή μπάρα"; chosen: Library.folder-pinned; clicked => { Library.pin-folder(); } }
+    if !Library.folder: Choice { text: "Όσα δεν έχω δει"; chosen: Library.unwatched; clicked => { Library.arrange(Library.sort, Library.genre, !Library.unwatched); } }
+    Text { text: Library.count; color: #ffffff90; font-size: 13px; vertical-alignment: center; horizontal-alignment: right; horizontal-stretch: 1; overflow: elide; min-width: 40px; }
+}
+
+// The line above the folders to choose from.
+component Chooser inherits HorizontalLayout {
+    height: 48px;
+    padding-left: 24px;
+    padding-right: 24px;
+    padding-bottom: 12px;
+    spacing: 8px;
+    path := Field { placeholder-text: "Διαδρομή, π.χ. D:\\Ταινίες ή \\\\nas\\video"; accessible-label: "Διαδρομή φακέλου"; accepted(t) => { Library.open-folder(t); } }
+    Action { text: "Άνοιγμα"; accessible-label: "Άνοιγμα φακέλου"; clicked => { Library.open-folder(path.text); } }
+    Action { primary: true; text: "Προσθήκη φακέλου…"; clicked => { Library.pick-folder(); } }
+}
+
+// The line above the channels.
+component Tuner inherits HorizontalLayout {
+    height: 48px;
+    padding-left: 24px;
+    padding-right: 24px;
+    padding-bottom: 12px;
+    spacing: 8px;
+    Field {
+        max-width: 360px;
+        text <=> Library.tv-filter;
+        placeholder-text: "Αναζήτηση καναλιού";
+        edited(t) => { Library.filter-channels(t); }
+        accepted => { Library.wants-page += 1; }
+        property <int> wanted: Library.wants-search;
+        changed wanted => { self.focus(); }
+    }
+    Action { text: "Ανανέωση"; accessible-label: "Ανανέωση καναλιών"; clicked => { Library.refresh(); } }
+    Text { text: Library.count; color: #ffffff90; font-size: 13px; vertical-alignment: center; horizontal-alignment: right; horizontal-stretch: 1; overflow: elide; min-width: 40px; }
 }
 
 export component LibraryView inherits Rectangle {
-    // These sizes and the ones of the cards must match columns_for in app.rs.
+    // The width of the bar must match bar_width in app.rs.
     property <bool> narrow: self.width < 900px;
     background: #0e1015;
+    // Pages made of cards, or of the tiles to begin with.
+    property <bool> cards: Library.screen == Screen.browse && !Library.web && !Library.settings;
+    property <bool> has-keyboard: scope.has-focus && Library.keyboard;
+    property <int> wants-page: Library.wants-page;
+    changed wants-page => { scope.focus(); }
+    // What had the keyboard may have gone with the page.
+    property <int> page: Library.page;
+    changed page => { scope.focus(); }
+    property <bool> browsing: Library.screen == Screen.browse;
+    changed browsing => { if (root.browsing) { scope.focus(); } }
+    property <int> settings-step;
+    init => { scope.focus(); }
 
-    HorizontalLayout {
-        SideBar { width: root.narrow ? 68px : 216px; narrow: root.narrow; }
-        Rectangle {
-            horizontal-stretch: 1;
-            clip: true;
-
-    if Library.screen == Screen.connect: Panel {
-        Text { text: "Σύνδεση στο Jellyfin"; color: white; font-size: 22px; font-weight: 600; }
-        Line { text: "Διεύθυνση του server, π.χ. 192.168.1.10:8096"; }
-        address := LineEdit { text: Library.server-url; enabled: !Library.busy; accepted(t) => { Library.connect(t); } }
-        if Library.status != "": Line { text: Library.status; color: #ff9b9b; }
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            Action { primary: true; text: Library.busy ? "Σύνδεση…" : "Σύνδεση"; clicked => { if (!Library.busy) { Library.connect(address.text); } } }
+    function open(row: int, column: int) {
+        if (row < 0) { Library.press-header(column); }
+        else if (row < Library.rows.length && column < Library.rows[row].cards.length) {
+            let id = Library.rows[row].cards[column].id;
+            if (Library.rows[row].kind == RowKind.shortcuts) { Library.shortcut(id); } else { Library.open(id); }
         }
     }
-
-    if Library.screen == Screen.login: Panel {
-        Text { text: Library.server-name; color: white; font-size: 22px; font-weight: 600; overflow: elide; }
-        if Library.code != "": VerticalLayout {
-            spacing: 8px;
-            Line { text: "Quick Connect: άνοιξε το Jellyfin όπου είσαι ήδη συνδεδεμένος, πήγαινε στο προφίλ σου → Quick Connect και γράψε:"; }
-            Text { text: Library.code; color: #4da3ff; font-size: 40px; font-weight: 700; letter-spacing: 6px; horizontal-alignment: center; }
+    function to-row(row: int) {
+        let first = Library.header.kind != HeaderKind.none ? -1 : 0;
+        let there = Math.max(first, Math.min(row, Library.rows.length - 1));
+        Library.at-row = there;
+        Library.at-column = Math.max(0, Math.min(Library.at-column, (there < 0 ? Library.header-buttons() : Library.rows[there].cards.length) - 1));
+    }
+    // Moves among the cards. Says whether the key was one for that.
+    function move(key: string) -> bool {
+        if (Library.welcome) {
+            if (key == Key.RightArrow) { Library.at-column = Math.min(Library.at-column + 1, 3 + Library.services.length); }
+            else if (key == Key.LeftArrow && Library.at-column != 0 && Library.at-column != 3) { Library.at-column -= 1; }
+            else if (key == Key.LeftArrow) { side.take(); }
+            else if (key == Key.DownArrow && Library.at-column < 3) { Library.at-column = 3 + Math.floor(Library.at-column * Library.services.length / 2); }
+            else if (key == Key.UpArrow && Library.at-column > 2) { Library.at-column = Math.floor((Library.at-column - 3) * 2 / Math.max(Library.services.length, 1)); }
+            else if (key == Key.UpArrow) { Library.wants-search += 1; }
+            else { return false; }
+            return true;
         }
-        Line { text: Library.code != "" ? "ή με όνομα και κωδικό:" : "Όνομα και κωδικός:"; }
-        user := LineEdit { placeholder-text: "Όνομα χρήστη"; enabled: !Library.busy; accepted => { pass.focus(); } }
-        pass := LineEdit { placeholder-text: "Κωδικός"; input-type: password; enabled: !Library.busy; accepted => { Library.sign-in(user.text, pass.text); } }
-        if Library.status != "": Line { text: Library.status; color: #ff9b9b; }
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            Action { primary: true; text: Library.busy ? "Σύνδεση…" : "Σύνδεση"; clicked => { if (!Library.busy) { Library.sign-in(user.text, pass.text); } } }
-            Action { text: "Άλλος server"; clicked => { Library.change-server(); } }
-        }
+        if (key == Key.DownArrow) { root.to-row(Library.at-row + 1); }
+        else if (key == Key.UpArrow) { root.to-row(Library.at-row - 1); }
+        else if (key == Key.PageDown) { root.to-row(Library.at-row + 3); }
+        else if (key == Key.PageUp) { root.to-row(Library.at-row - 3); }
+        else if (key == Key.Home) { Library.at-column = 0; root.to-row(-1); }
+        else if (key == Key.End) { Library.at-column = 0; root.to-row(Library.rows.length - 1); }
+        else if (key == Key.RightArrow) { Library.at-column += 1; root.to-row(Library.at-row); }
+        else if (key == Key.LeftArrow && Library.at-column > 0) { Library.at-column -= 1; }
+        else if (key == Key.LeftArrow) { side.take(); }
+        else { return false; }
+        return true;
     }
 
-    if Library.screen == Screen.plex: Panel {
-        Text { text: "Σύνδεση στο Plex"; color: white; font-size: 22px; font-weight: 600; }
-        if Library.plex-code != "": Line { text: "Άνοιξε το plex.tv/link σε οποιαδήποτε συσκευή, συνδέσου στον λογαριασμό σου και γράψε:"; }
-        if Library.plex-code != "": Text { text: Library.plex-code; color: #4da3ff; font-size: 40px; font-weight: 700; letter-spacing: 6px; horizontal-alignment: center; }
-        if Library.plex-code != "": Line { text: "Μόλις το κάνεις, η σύνδεση γίνεται μόνη της."; }
-        if Library.busy: Line { text: "Ζητείται κωδικός από το plex.tv…"; }
-        if Library.status != "": Line { text: Library.status; color: #ff9b9b; }
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            if Library.plex-code != "": Action { primary: true; text: "Άνοιγμα plex.tv/link"; clicked => { Library.open-plex-link(); } }
-            if Library.plex-code == "" && !Library.busy: Action { primary: true; text: "Δοκίμασε ξανά"; clicked => { Library.begin-plex(); } }
+    // Everything is inside it: keys that nothing else wants end up here.
+    scope := FocusScope {
+        capture-key-pressed(e) => { Library.keyboard = true; reject }
+        focus-gained(why) => { if (why == FocusReason.pointer-click) { Library.keyboard = false; } }
+        key-pressed(e) => {
+            let ctrl = e.modifiers.control;
+            if (e.modifiers.alt) { return reject; }
+            // The same key while the keyboard writes Greek.
+            if ((ctrl && (e.text == "f" || e.text == "F" || e.text == "φ" || e.text == "Φ")) || (!ctrl && e.text == "/")) {
+                Library.wants-search += 1;
+                return accept;
+            }
+            if (e.text == Key.Escape || e.text == Key.Backspace) {
+                if (Library.screen == Screen.pin) { Library.leave-pin(); }
+                else if (Library.screen != Screen.browse) { Library.cancel(); }
+                else { Library.back(); }
+                return accept;
+            }
+            if (e.text == Key.F5) { Library.refresh(); return accept; }
+            if (e.text == Key.Backtab && self.has-focus) { side.take(); return accept; }
+            if (Library.settings && Library.screen == Screen.browse && self.has-focus) {
+                if (e.text == Key.DownArrow || e.text == Key.PageDown) { root.settings-step -= 1; return accept; }
+                if (e.text == Key.UpArrow || e.text == Key.PageUp) { root.settings-step += 1; return accept; }
+                if (e.text == Key.LeftArrow) { side.take(); return accept; }
+            }
+            if (!root.cards || ctrl) { return reject; }
+            if (!self.has-focus) {
+                if (e.text != Key.DownArrow) { return reject; }
+                self.focus();
+                return accept;
+            }
+            if (e.text == Key.Return || e.text == " ") {
+                if (Library.welcome) { Library.begin(Library.at-column); } else { root.open(Library.at-row, Library.at-column); }
+                return accept;
+            }
+            if (Library.at-row >= 0 && Library.at-row < Library.rows.length && Library.rows[Library.at-row].kind == RowKind.channels && (e.text == "*" || e.text == "s" || e.text == "S" || e.text == "σ" || e.text == "Σ")) {
+                Library.toggle-star(Library.rows[Library.at-row].cards[Library.at-column].id);
+                return accept;
+            }
+            return root.move(e.text) ? accept : reject;
         }
-    }
 
-    if Library.screen == Screen.browse: VerticalLayout {
-        Rectangle {
-            height: 60px;
-            HorizontalLayout {
-                padding: 12px;
-                padding-left: 24px;
-                padding-right: 24px;
-                spacing: 12px;
-                if Library.web: Action { text: "←"; accessible-label: "Προηγούμενη σελίδα"; clicked => { Library.web-step(false); } }
-                if Library.web: Action { text: "→"; accessible-label: "Επόμενη σελίδα"; clicked => { Library.web-step(true); } }
-                if Library.web: Action { text: "Ανανέωση"; clicked => { Library.refresh(); } }
-                if Library.can-go-back && !Library.web: Action { text: "← Πίσω"; clicked => { Library.back(); } }
-                if Library.from-search: Action { text: "Αποτελέσματα"; clicked => { Library.back(); } }
-                Text { text: Library.page-title; color: white; font-size: 18px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 60px; }
-                if Library.youtube && (Library.download-stage == DownloadStage.none || Library.download-stage == DownloadStage.done): Action { text: "Λήψη"; accessible-label: "Λήψη του βίντεο"; clicked => { Library.begin-download(); } }
-                if Library.busy: Spinner { width: 36px; indeterminate: true; }
-                if !Library.web && !Library.welcome: LineEdit { width: 300px; placeholder-text: "Αναζήτηση παντού"; accepted(t) => { Library.search(t); } }
+        HorizontalLayout {
+            side := SideBar { width: root.narrow ? 68px : 216px; narrow: root.narrow; }
+            Rectangle {
+                horizontal-stretch: 1;
+                clip: true;
+
+            if Library.screen == Screen.connect: Panel {
+                Text { text: "Σύνδεση στο Jellyfin"; color: white; font-size: 22px; font-weight: 600; }
+                Line { text: "Διεύθυνση του server, π.χ. 192.168.1.10:8096"; }
+                address := Field { init => { self.focus(); } text: Library.server-url; enabled: !Library.busy; accepted(t) => { Library.connect(t); } }
+                if Library.status != "": Line { text: Library.status; color: #ff9b9b; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Action { primary: true; text: Library.busy ? "Σύνδεση…" : "Σύνδεση"; clicked => { if (!Library.busy) { Library.connect(address.text); } } }
+                    Action { text: "Άκυρο"; clicked => { Library.cancel(); } }
+                }
+            }
+
+            if Library.screen == Screen.login: Panel {
+                Text { text: Library.server-name; color: white; font-size: 22px; font-weight: 600; overflow: elide; }
+                if Library.code != "": VerticalLayout {
+                    spacing: 8px;
+                    Line { text: "Quick Connect: άνοιξε το Jellyfin όπου είσαι ήδη συνδεδεμένος, πήγαινε στο προφίλ σου → Quick Connect και γράψε:"; }
+                    Text { text: Library.code; color: #4da3ff; font-size: 40px; font-weight: 700; letter-spacing: 6px; horizontal-alignment: center; }
+                }
+                Line { text: Library.code != "" ? "ή με όνομα και κωδικό:" : "Όνομα και κωδικός:"; }
+                user := Field { init => { self.focus(); } placeholder-text: "Όνομα χρήστη"; enabled: !Library.busy; accepted => { pass.focus(); } }
+                pass := Field { placeholder-text: "Κωδικός"; input-type: password; enabled: !Library.busy; accepted => { Library.sign-in(user.text, pass.text); } }
+                if Library.status != "": Line { text: Library.status; color: #ff9b9b; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Action { primary: true; text: Library.busy ? "Σύνδεση…" : "Σύνδεση"; clicked => { if (!Library.busy) { Library.sign-in(user.text, pass.text); } } }
+                    Action { text: "Άλλος server"; clicked => { Library.change-server(); } }
+                    Action { text: "Άκυρο"; clicked => { Library.cancel(); } }
+                }
+            }
+
+            if Library.screen == Screen.plex: Panel {
+                Text { text: "Σύνδεση στο Plex"; color: white; font-size: 22px; font-weight: 600; }
+                if Library.plex-code != "": Line { text: "Άνοιξε το plex.tv/link σε οποιαδήποτε συσκευή, συνδέσου στον λογαριασμό σου και γράψε:"; }
+                if Library.plex-code != "": Text { text: Library.plex-code; color: #4da3ff; font-size: 40px; font-weight: 700; letter-spacing: 6px; horizontal-alignment: center; }
+                if Library.plex-code != "": Line { text: "Μόλις το κάνεις, η σύνδεση γίνεται μόνη της."; }
+                if Library.busy: Line { text: "Ζητείται κωδικός από το plex.tv…"; }
+                if Library.status != "": Line { text: Library.status; color: #ff9b9b; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    if Library.plex-code != "": Action { primary: true; text: "Άνοιγμα plex.tv/link"; clicked => { Library.open-plex-link(); } }
+                    if Library.plex-code == "" && !Library.busy: Action { primary: true; text: "Δοκίμασε ξανά"; clicked => { Library.begin-plex(); } }
+                    Action { text: "Άκυρο"; clicked => { Library.cancel(); } }
+                }
+            }
+
+            if Library.screen == Screen.pin: Panel {
+                Text { text: Library.pin-new ? "Διάλεξε PIN" : "Κρυμμένοι φάκελοι"; color: white; font-size: 22px; font-weight: 600; }
+                Line { text: Library.pin-new ? "Με αυτό θα ανοίγεις ό,τι έχεις κρύψει. Τουλάχιστον 4 ψηφία. Μην το ξεχάσεις: δεν μπορεί να βρεθεί." : "Γράψε το PIN σου."; }
+                pin := Field {
+                    height: 36px; placeholder-text: "PIN"; input-type: password;
+                    init => { self.focus(); }
+                    accepted => { if (Library.pin-new) { pin-again.focus(); } else { Library.pin(self.text, ""); self.text = ""; } }
+                }
+                pin-again := Field {
+                    visible: Library.pin-new; height: Library.pin-new ? 36px : 0px;
+                    placeholder-text: "Ξανά το PIN"; input-type: password; enabled: Library.pin-new;
+                    accepted => { Library.pin(pin.text, self.text); }
+                }
+                if Library.status != "": Line { text: Library.status; color: #ff9b9b; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Action { primary: true; text: "Εντάξει"; clicked => { Library.pin(pin.text, pin-again.text); } }
+                    Action { text: "Άκυρο"; clicked => { Library.leave-pin(); } }
+                }
+            }
+
+                if Library.screen == Screen.browse: VerticalLayout {
+                    HorizontalLayout {
+                        height: 60px;
+                        padding: 12px;
+                        padding-left: 24px;
+                        padding-right: 24px;
+                        spacing: 12px;
+                        if Library.web: Action { text: "←"; accessible-label: "Προηγούμενη σελίδα"; clicked => { Library.web-step(false); } }
+                        if Library.web: Action { text: "→"; accessible-label: "Επόμενη σελίδα"; clicked => { Library.web-step(true); } }
+                        if Library.web: Action { text: "Ανανέωση"; clicked => { Library.refresh(); } }
+                        if Library.can-go-back && !Library.web: Action { text: "← Πίσω"; clicked => { Library.back(); } }
+                        if Library.from-search: Action { text: "Αποτελέσματα"; clicked => { Library.back(); } }
+                        Text { text: Library.page-title; color: white; font-size: 18px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 60px; }
+                        if Library.youtube && (Library.download-stage == DownloadStage.none || Library.download-stage == DownloadStage.done): Action { text: "Λήψη"; accessible-label: "Λήψη του βίντεο"; clicked => { Library.begin-download(); } }
+                        if Library.busy: Spinner { width: 36px; indeterminate: true; }
+                        if !Library.web && !Library.welcome: Field {
+                            width: Math.clamp(root.width / 3, 220px, 300px); horizontal-stretch: 0;
+                            placeholder-text: "Αναζήτηση παντού";
+                            accepted(t) => { Library.search(t); Library.wants-page += 1; }
+                            property <int> wanted: Library.wants-search;
+                            changed wanted => { if (!Library.tv) { self.focus(); } }
+                        }
+                    }
+                    if Library.download-stage != DownloadStage.none: DownloadStrip { }
+                    if Library.web && Library.status == "": Text { text: "Ανοίγει το " + Library.page-title + "…"; color: #ffffffa0; font-size: 15px; horizontal-alignment: center; vertical-alignment: center; vertical-stretch: 1; }
+                    if Library.sortable: Shelf { }
+                    if Library.tv: Tuner { }
+                    if Library.folders: Chooser { }
+                    if Library.status != "": Rectangle {
+                        height: 48px;
+                        HorizontalLayout {
+                            padding-left: 24px; padding-right: 24px; padding-top: 6px; padding-bottom: 6px; spacing: 12px;
+                            Text { text: Library.status; color: #ffffffc0; font-size: 14px; vertical-alignment: center; overflow: elide; }
+                            if !Library.tv: Action { text: "Ανανέωση"; clicked => { Library.refresh(); } }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+                    if Library.elsewhere.length > 0: HorizontalLayout {
+                        height: 52px;
+                        padding: 8px;
+                        padding-left: 24px;
+                        padding-right: 24px;
+                        spacing: 8px;
+                        Text { text: "Ψάξε και στο:"; color: #ffffffa0; font-size: 14px; vertical-alignment: center; }
+                        for site in Library.elsewhere: Action { text: site.title; clicked => { Library.search-site(site.id); } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    if Library.empty-text != "": Text { text: Library.empty-text; color: #ffffffa0; font-size: 15px; wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center; vertical-stretch: 1; }
+                    if Library.welcome: Welcome { vertical-stretch: 1; has-keyboard: root.has-keyboard; }
+                    if Library.settings: SettingsView {
+                        property <int> steps: root.settings-step;
+                        property <int> before;
+                        init => { self.before = self.steps; }
+                        changed steps => { self.step((self.steps - self.before) * 90px); self.before = self.steps; }
+                    }
+                    if root.cards && !Library.welcome && Library.empty-text == "": Page {
+                        has-keyboard: root.has-keyboard;
+                        opened(r, c) => { Library.keyboard = false; Library.at-row = r; Library.at-column = c; root.open(r, c); }
+                    }
+                }
             }
         }
-        if Library.download-stage != DownloadStage.none: DownloadStrip { }
-        if Library.web && Library.status == "": Text { text: "Ανοίγει το " + Library.page-title + "…"; color: #ffffffa0; font-size: 15px; horizontal-alignment: center; vertical-alignment: center; vertical-stretch: 1; }
-        if Library.status != "": Rectangle {
-            height: 48px;
-            HorizontalLayout {
-                padding-left: 24px; padding-right: 24px; padding-top: 6px; padding-bottom: 6px; spacing: 12px;
-                Text { text: Library.status; color: #ffffffc0; font-size: 14px; vertical-alignment: center; overflow: elide; }
-                Action { text: "Ανανέωση"; clicked => { Library.refresh(); } }
-                Rectangle { horizontal-stretch: 1; }
-            }
-        }
-        if Library.elsewhere.length > 0: HorizontalLayout {
-            height: 52px;
-            padding: 8px;
-            padding-left: 24px;
-            padding-right: 24px;
-            spacing: 8px;
-            Text { text: "Ψάξε και στο:"; color: #ffffffa0; font-size: 14px; vertical-alignment: center; }
-            for site in Library.elsewhere: Action { text: site.title; clicked => { Library.search-site(site.id); } }
-            Rectangle { horizontal-stretch: 1; }
-        }
-        if Library.welcome: Welcome { vertical-stretch: 1; room: root.width - (root.narrow ? 68px : 216px); }
-        if !Library.welcome && !Library.web: list := ListView {
-            content-y <=> Library.scroll;
-            for row in Library.rows: RowView { data: row; width: list.visible-width; }
-        }
     }
-        }
+
+    // After the last button Tab would go to the keys of the player, which show nothing here.
+    FocusScope {
+        width: 0px;
+        height: 0px;
+        focus-gained => { scope.focus(); }
     }
 }

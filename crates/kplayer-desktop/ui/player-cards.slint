@@ -1,0 +1,196 @@
+// The cards that ask for something, above the video.
+import { ListView, LineEdit, Spinner } from "std-widgets.slint";
+import { Player, Ask, Panel, FoundSubs, Look } from "player-state.slint";
+import { Btn, IconBtn } from "player-parts.slint";
+
+component Card inherits Rectangle {
+    border-radius: 8px;
+    background: #1b1e24fa;
+    border-width: 1px;
+    border-color: Look.line;
+    // Clicks on the card must not reach the video.
+    TouchArea { scroll-event => { accept } }
+    @children
+}
+
+export component NextCard inherits Card {
+    width: 340px;
+    height: 128px;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 6px;
+        Text { text: "Επόμενο επεισόδιο σε " + Player.countdown; color: Look.dim; font-size: 13px; }
+        Text { text: Player.next-title; color: white; font-size: 16px; font-weight: 600; overflow: elide; }
+        HorizontalLayout {
+            spacing: 8px;
+            Btn { primary: true; text: "Παίξε τώρα"; clicked => { Player.play-next(); } }
+            Btn { text: "Άκυρο"; clicked => { Player.stop(); } }
+        }
+    }
+}
+
+export component AskCard inherits Card {
+    // The keyboard goes back to the player.
+    callback closed();
+    width: 440px;
+    height: content.preferred-height;
+    function save() {
+        Player.save-key(key.text, model.text);
+        key.text = "";
+        root.closed();
+    }
+    init => { if (Player.ask == Ask.key) { key.focus(); } }
+    content := VerticalLayout {
+        padding: 18px;
+        spacing: 10px;
+        Text { text: Player.ask == Ask.key ? "Μετάφραση με Gemini" : "Τοπική μετάφραση"; color: white; font-size: 17px; font-weight: 600; }
+        Text {
+            wrap: word-wrap;
+            color: #ffffffc0;
+            font-size: 13px;
+            text: Player.ask == Ask.key
+                ? "Βάλε το δικό σου κλειδί από το aistudio.google.com/apikey. Το κείμενο των υποτίτλων θα στέλνεται στην Google. Το κλειδί φυλάσσεται στο Windows Credential Manager."
+                : "Χρειάζεται να κατέβει μία φορά ένα μοντέλο 477 MB από το huggingface.co. Μετά μεταφράζει από αγγλικά χωρίς internet, και το κείμενο δεν φεύγει από τον υπολογιστή.\n\nΜοντέλο: OPUS-MT, Πανεπιστήμιο του Ελσίνκι, άδεια CC-BY 4.0.";
+        }
+        key := LineEdit {
+            visible: Player.ask == Ask.key;
+            height: self.visible ? 34px : 0px;
+            input-type: password;
+            placeholder-text: Player.has-key ? "Υπάρχει κλειδί· γράψε για να το αλλάξεις" : "Κλειδί API";
+            accessible-label: "Κλειδί API";
+            accepted => { root.save(); }
+        }
+        model := LineEdit {
+            visible: Player.ask == Ask.key;
+            height: self.visible ? 34px : 0px;
+            text: Player.gemini-model;
+            accessible-label: "Μοντέλο Gemini";
+            accepted => { root.save(); }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            if Player.ask == Ask.key: Btn { primary: true; text: "Αποθήκευση και μετάφραση"; clicked => { root.save(); } }
+            if Player.ask == Ask.key && Player.has-key: Btn { text: "Διαγραφή κλειδιού"; clicked => { Player.forget-key(); root.closed(); } }
+            if Player.ask == Ask.model: Btn { primary: true; text: "Κατέβασμα και μετάφραση"; clicked => { Player.fetch-model(); root.closed(); } }
+            Btn { text: "Άκυρο"; clicked => { root.closed(); } }
+        }
+    }
+}
+
+export component TimeCard inherits Card {
+    callback closed();
+    property <bool> wrong;
+    width: 340px;
+    height: content.preferred-height;
+    function go() {
+        if (Player.go-to-time(time.text)) { root.closed(); } else { root.wrong = true; }
+    }
+    init => { time.focus(); }
+    content := VerticalLayout {
+        padding: 18px;
+        spacing: 10px;
+        Text { text: "Μετάβαση σε χρόνο"; color: white; font-size: 17px; font-weight: 600; }
+        time := LineEdit {
+            height: 34px;
+            placeholder-text: "π.χ. 12:30 ή 1:02:30";
+            accessible-label: "Χρόνος";
+            edited => { root.wrong = false; }
+            accepted => { root.go(); }
+        }
+        Text {
+            wrap: word-wrap;
+            color: root.wrong ? #ff9a9a : Look.dim;
+            font-size: 13px;
+            text: root.wrong ? "Δεν υπάρχει τέτοιος χρόνος σε αυτό το βίντεο." : "Ώρες:λεπτά:δευτερόλεπτα. Ένας σκέτος αριθμός είναι λεπτά.";
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Btn { primary: true; text: "Μετάβαση"; clicked => { root.go(); } }
+            Btn { text: "Άκυρο"; clicked => { root.closed(); } }
+        }
+    }
+}
+
+component FoundRow inherits Rectangle {
+    in property <FoundSubs> found;
+    callback clicked <=> touch.clicked;
+    height: 54px;
+    accessible-role: button;
+    accessible-label: root.found.name + ", " + root.found.about + (root.found.exact ? ", ίδια έκδοση" : "");
+    accessible-action-default => { touch.clicked(); }
+    Rectangle {
+        height: 50px;
+        border-radius: 6px;
+        background: touch.has-hover ? #ffffff20 : #ffffff0a;
+        touch := TouchArea { mouse-cursor: pointer; }
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                spacing: 3px;
+                horizontal-stretch: 1;
+                Text { text: root.found.name; color: white; font-size: 14px; overflow: elide; }
+                Text { text: root.found.about; color: Look.dim; font-size: 12px; overflow: elide; }
+            }
+            if root.found.exact: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 22px;
+                    border-radius: 11px;
+                    background: #2e7d3290;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        Text { text: "ίδια έκδοση"; color: #c8f5ca; font-size: 12px; vertical-alignment: center; }
+                    }
+                }
+            }
+            if root.found.busy: VerticalLayout {
+                alignment: center;
+                Spinner { width: 20px; height: 20px; indeterminate: true; }
+            }
+        }
+    }
+}
+
+// Subtitles from the internet.
+export component SubsCard inherits Card {
+    callback closed();
+    function search() { Player.search-subs(title.text); }
+    init => { title.focus(); }
+    VerticalLayout {
+        padding: 18px;
+        spacing: 10px;
+        HorizontalLayout {
+            Text { text: "Αναζήτηση υποτίτλων"; color: white; font-size: 17px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+            IconBtn { height: 32px; width: 32px; size: 18px; icon: @image-url("icons/close.svg"); tip: "Κλείσιμο (Esc)"; clicked => { root.closed(); } }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            title := LineEdit {
+                height: 36px;
+                horizontal-stretch: 1;
+                text: Player.subs-title;
+                placeholder-text: "Τίτλος, π.χ. Σειρά S01E02";
+                accessible-label: "Τίτλος για αναζήτηση";
+                accepted => { root.search(); }
+            }
+            Btn { primary: true; text: "Αναζήτηση"; clicked => { root.search(); } }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            ListView {
+                for found[i] in Player.found-subs: FoundRow { found: found; clicked => { Player.choose-subs(i); } }
+            }
+            if Player.subs-busy: VerticalLayout {
+                alignment: center;
+                spacing: 10px;
+                HorizontalLayout { alignment: center; Spinner { width: 32px; height: 32px; indeterminate: true; } }
+                Text { text: "Αναζήτηση…"; color: Look.dim; font-size: 13px; horizontal-alignment: center; }
+            }
+        }
+        if Player.subs-note != "": Text { text: Player.subs-note; color: #ffcf8f; font-size: 13px; wrap: word-wrap; }
+    }
+}

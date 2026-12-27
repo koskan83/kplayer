@@ -48,8 +48,8 @@ fn headers(device: &Device, token: Option<&str>) -> Vec<(&'static str, String)> 
         ("Accept", "application/json".to_string()),
         ("X-Plex-Product", "kplayer".into()),
         ("X-Plex-Version", env!("CARGO_PKG_VERSION").into()),
-        ("X-Plex-Platform", "Windows".into()),
-        ("X-Plex-Device", "PC".into()),
+        ("X-Plex-Platform", if cfg!(target_os = "android") { "Android" } else { "Windows" }.into()),
+        ("X-Plex-Device", if cfg!(target_os = "android") { "Phone" } else { "PC" }.into()),
         ("X-Plex-Device-Name", header_safe(&device.name)),
         ("X-Plex-Client-Identifier", header_safe(&device.id)),
     ];
@@ -152,12 +152,25 @@ impl Client {
         }
     }
 
-    pub fn resume(&self) -> Result<Vec<Item>> {
-        Ok(self.continue_watching()?.into_iter().filter(|i| i.resume_position() > 0.0).collect())
+    /// Without what is in some libraries, or in one that cannot be told.
+    fn except(&self, mut items: Vec<Item>, hidden: &[String]) -> Vec<Item> {
+        if !hidden.is_empty() {
+            items.retain(|i| {
+                let library = i.library.clone().or_else(|| self.item(&i.id).ok()?.library);
+                library.is_some_and(|l| !hidden.contains(&l))
+            });
+        }
+        items
     }
 
-    pub fn next_up(&self) -> Result<Vec<Item>> {
-        Ok(self.continue_watching()?.into_iter().filter(|i| i.resume_position() <= 0.0).collect())
+    pub fn resume(&self, hidden: &[String]) -> Result<Vec<Item>> {
+        let begun = self.continue_watching()?.into_iter().filter(|i| i.resume_position() > 0.0).collect();
+        Ok(self.except(begun, hidden))
+    }
+
+    pub fn next_up(&self, hidden: &[String]) -> Result<Vec<Item>> {
+        let next = self.continue_watching()?.into_iter().filter(|i| i.resume_position() <= 0.0).collect();
+        Ok(self.except(next, hidden))
     }
 
     pub fn latest(&self, view: &Item) -> Result<Vec<Item>> {
@@ -188,11 +201,11 @@ impl Client {
         self.all(&format!("/library/metadata/{}/children", self.own_key(&parent.id)?), &[])
     }
 
-    pub fn search(&self, term: &str) -> Result<Vec<Item>> {
+    pub fn search(&self, term: &str, hidden: &[String]) -> Result<Vec<Item>> {
         let container = self.get("/hubs/search", &[("query", term), ("limit", "50")])?;
         let hubs = list(&container, "Hub").iter();
         let videos = hubs.filter(|h| matches!(text(h, "type").as_deref(), Some("movie" | "show" | "episode")));
-        Ok(videos.flat_map(|h| self.metadata(h)).collect())
+        Ok(self.except(videos.flat_map(|h| self.metadata(h)).collect(), hidden))
     }
 
     fn details(&self, id: &str) -> Result<Value> {

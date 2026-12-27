@@ -1,9 +1,10 @@
 //! Videos on this computer: where each one was left, and which file comes after it.
 
-use crate::store;
-use kplayer_jellyfin::Item;
+use crate::{discs, store};
+use kplayer_jellyfin::{Item, TICKS_PER_SECOND, UserData};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::UI::Shell::StrCmpLogicalW;
 
@@ -11,9 +12,13 @@ use windows_sys::Win32::UI::Shell::StrCmpLogicalW;
 const MOST: usize = 300;
 /// Shorter than this does not count as having begun.
 const BEGUN: f64 = 15.0;
-const ID: &str = "file:";
-const VIDEOS: [&str; 17] = [
-    "mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts", "mts", "wmv", "flv", "mpg", "mpeg", "ogv", "ogm", "3gp", "vob",
+pub const ID: &str = "file:";
+/// What is shown in folders and offered to Windows. A file that is opened by hand plays whatever its name is.
+pub const VIDEOS: [&str; 59] = [
+    "mkv", "mk3d", "webm", "mp4", "m4v", "mov", "qt", "avi", "divx", "wmv", "asf", "flv", "f4v", "ts", "m2ts", "mts", "m2t",
+    "tp", "trp", "mpg", "mpeg", "mpe", "m1v", "m2v", "vob", "evo", "mod", "tod", "vro", "ogv", "ogm", "3gp", "3g2", "rm",
+    "rmvb", "mxf", "gxf", "dv", "nut", "nuv", "nsv", "wtv", "amv", "ivf", "h264", "264", "h265", "265", "hevc", "avc",
+    "y4m", "mj2", "mjpg", "mjpeg", "bik", "smk", "insv", "lrv", "iso",
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -22,6 +27,8 @@ struct Left {
     path: String,
     /// Seconds.
     position: f64,
+    /// 0 where it is not known.
+    duration: f64,
 }
 
 /// Unfinished files, last watched first.
@@ -53,7 +60,7 @@ impl Files {
         // Credits at the end do not need watching.
         let ended = duration > 0.0 && position >= duration * 0.95;
         if !ended && position >= BEGUN {
-            self.left.insert(0, Left { path: path.into(), position });
+            self.left.insert(0, Left { path: path.into(), position, duration });
             self.left.truncate(MOST);
         }
     }
@@ -62,19 +69,41 @@ impl Files {
     pub fn position(&self, path: &str) -> f64 {
         self.left.iter().find(|l| same(&l.path, path)).map_or(0.0, |l| l.position)
     }
+
+    pub fn is_empty(&self) -> bool {
+        self.left.is_empty()
+    }
+
+    /// Those that were begun, last watched first.
+    pub fn begun(&self, most: usize) -> Vec<Item> {
+        let mut items: Vec<_> = self.left.iter().take(most).map(|l| item(Path::new(&l.path))).collect();
+        self.mark(&mut items);
+        items
+    }
+
+    /// Notes on the videos of a folder how much of each has been seen.
+    pub fn mark(&self, items: &mut [Item]) {
+        let left: HashMap<_, _> = self.left.iter().map(|l| (l.path.to_lowercase(), l)).collect();
+        let ticks = |seconds: f64| (seconds * TICKS_PER_SECOND) as i64;
+        for item in items {
+            let Some(left) = path(item).and_then(|p| left.get(&p.to_lowercase())) else { continue };
+            item.run_time_ticks = Some(ticks(left.duration));
+            item.user_data = Some(UserData { playback_position_ticks: ticks(left.position), played: false });
+        }
+    }
 }
 
 /// The full path, so that a file is known however it was opened. Addresses stay as they are.
 pub fn full(path: &str) -> String {
-    let absolute = std::path::absolute(path).ok().filter(|p| p.is_file());
+    let absolute = std::path::absolute(path).ok().filter(|p| p.exists());
     absolute.map_or_else(|| path.into(), |p| p.to_string_lossy().into_owned())
 }
 
 /// The same shape as things from Jellyfin, so that it can be the next one to play.
-fn item(path: &Path) -> Item {
+pub fn item(path: &Path) -> Item {
     Item {
         id: format!("{ID}{}", path.to_string_lossy()),
-        name: path.file_stem().map(|n| n.to_string_lossy().into_owned()),
+        name: discs::title(path).or_else(|| path.file_stem().map(|n| n.to_string_lossy().into_owned())),
         kind: "File".into(),
         ..Default::default()
     }
@@ -85,13 +114,13 @@ pub fn path(item: &Item) -> Option<&str> {
     item.id.strip_prefix(ID)
 }
 
-fn is_video(path: &Path) -> bool {
+pub fn is_video(path: &Path) -> bool {
     let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     VIDEOS.iter().any(|v| v.eq_ignore_ascii_case(extension))
 }
 
 /// The order of Windows Explorer, where 2 comes before 10.
-fn order(a: &str, b: &str) -> Ordering {
+pub fn order(a: &str, b: &str) -> Ordering {
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
     let (a, b) = (wide(a), wide(b));
     // SAFETY: both strings end in a zero and live through the call.
@@ -128,11 +157,25 @@ mod tests {
         let mut files = Files::default();
         files.note(r"D:\Α.mkv", 300.0, 1000.0);
         assert_eq!(files.position(r"d:\α.MKV"), 300.0);
+        files.note(r"D:\Β.mkv", 500.0, 1000.0);
+        let begun: Vec<_> = files.begun(5).iter().map(|i| (i.title().to_string(), i.progress())).collect();
+        assert_eq!(begun, [("Β".into(), 0.5), ("Α".into(), 0.3)]);
+        assert_eq!(files.begun(1).len(), 1);
+        files.note(r"D:\Β.mkv", 0.0, 1000.0);
         files.note(r"D:\Α.mkv", 5.0, 1000.0);
         assert_eq!(files.position(r"D:\Α.mkv"), 0.0);
         files.note(r"D:\Α.mkv", 300.0, 1000.0);
         files.note(r"D:\Α.mkv", 990.0, 1000.0);
         assert_eq!(files, Files::default());
+    }
+
+    #[test]
+    fn marks_what_was_begun() {
+        let mut files = Files::default();
+        files.note(r"D:\Α.mkv", 250.0, 1000.0);
+        let mut items = [r"d:\α.mkv", r"D:\Β.mkv"].map(|p| item(Path::new(p)));
+        files.mark(&mut items);
+        assert_eq!(items.map(|i| i.progress()), [0.25, 0.0]);
     }
 
     #[test]

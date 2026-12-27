@@ -4,12 +4,25 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
 
+[features]
+default = ["local"]
+# The model that translates without internet. The Android app is built without it.
+local = ["dep:candle-core", "dep:candle-nn", "dep:rayon", "dep:windows-sys"]
+
 [dependencies]
-candle-core = "0.11.1"
-candle-nn = "0.11.1"
+candle-core = { version = "0.11.1", optional = true }
+candle-nn = { version = "0.11.1", optional = true }
 flate2 = "1.1.11"
 kplayer-fetch = { version = "0.1.0", path = "../kplayer-fetch" }
 matroska-demuxer = "0.8.3"
-rayon = "1.12.0"
+rayon = { version = "1.12.0", optional = true }
 serde_json = "1.0.157"
-windows-sys = { version = "0.101.0", features = ["Win32_System_Threading"] }
+windows-sys = { version = "0.101.0", optional = true, features = ["Win32_System_Threading"] }
+
+[[example]]
+name = "fetch_model"
+required-features = ["local"]
+
+[[example]]
+name = "subtitle"
+required-features = ["local"]

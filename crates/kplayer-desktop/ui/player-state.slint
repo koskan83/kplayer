@@ -1,0 +1,173 @@
+// What the player shows and what it can be asked to do. Filled in by main.rs and app.rs.
+
+// `more` and `context` are the same list, at the button and at the mouse.
+export enum MenuKind { none, audio, subtitles, speed, chapters, more, context }
+
+// What the user has to give before a translation can start.
+export enum Ask { none, key, model }
+
+// A card in the middle where something is typed.
+export enum Panel { none, time, subs }
+
+export struct MenuRow {
+    text: string,
+    id: string,
+    checked: bool,
+    // The keys that do the same.
+    keys: string,
+    // The first of a group: a line above it.
+    group: bool,
+}
+
+// Subtitles found on the internet.
+export struct FoundSubs {
+    name: string,
+    // Language and site.
+    about: string,
+    // Made for this release of the video.
+    exact: bool,
+    // On its way.
+    busy: bool,
+}
+
+export global Player {
+    in property <bool> paused: true;
+    in property <bool> has-file: false;
+    in property <float> position: 0;
+    in property <float> duration: 0;
+    // How far it has been read ahead, in seconds.
+    in property <float> buffered: 0;
+    in property <string> time-text: "0:00 / 0:00";
+    // The same with the time that is left.
+    in property <string> left-text: "−0:00 / 0:00";
+    in-out property <bool> show-left;
+    in property <string> title: "";
+    in-out property <string> message: "";
+    in property <string> sub-delay-text: "0.0s";
+    in property <string> audio-delay-text: "0.0s";
+    // The languages that are on.
+    in property <string> audio-text: "-";
+    in property <string> sub-text: "-";
+    in property <bool> sub-on;
+    in property <float> volume: 100;
+    in property <bool> muted;
+    in property <string> speed-text: "1×";
+    in property <string> sub-scale-text: "100%";
+    in property <string> sub-place-text: "κάτω";
+    in property <bool> fullscreen;
+    in property <bool> has-chapters;
+    // Where chapters begin, as fractions of the duration.
+    in property <[float]> marks;
+    // The part that is repeated, in the same way; below zero when there is none.
+    in property <float> loop-a: -1;
+    in property <float> loop-b: -1;
+
+    // A television channel is playing: there is no duration, and the others are one key away.
+    in property <bool> live;
+    // To the one before or after it in the list.
+    callback step-channel(bool);
+
+    // The next episode, if there is one, and the seconds until it starts by itself.
+    in property <string> next-title;
+    in property <int> countdown;
+
+    // What a key or the wheel has just changed; empty after a moment.
+    in property <string> osd-text;
+    // For the volume, 0 to 1; below zero for the others.
+    in property <float> osd-level: -1;
+    // About the file, while asked for.
+    in property <string> info-text;
+
+    // The place under the mouse on the seek bar, from 0 to 1; below zero when there is none.
+    in-out property <float> hover-at: -1;
+    in property <string> hover-text;
+    in property <bool> has-preview;
+    // A sheet of many pictures, and the part of it to show.
+    in property <image> preview;
+    in property <int> preview-x;
+    in property <int> preview-y;
+    in property <int> preview-width: 16;
+    in property <int> preview-height: 9;
+
+    // What the translation of the subtitles is doing; empty when it does nothing.
+    in property <string> translation-status;
+    in-out property <Ask> ask: Ask.none;
+    in property <bool> has-key;
+    in property <string> gemini-model;
+    // The last choice of the user: the local model, or else Gemini.
+    in-out property <bool> translate-local;
+
+    in-out property <MenuKind> menu: MenuKind.none;
+    in property <[MenuRow]> menu-rows;
+    // The list that menu-rows belongs to; they are filled in a moment after it opens.
+    in property <MenuKind> rows-for: MenuKind.none;
+    // The line that is checked, to be in sight.
+    in property <int> menu-at;
+    // Where the mouse asked for the context menu.
+    in-out property <length> menu-x;
+    in-out property <length> menu-y;
+
+    in-out property <Panel> panel: Panel.none;
+    in property <[FoundSubs]> found-subs;
+    in property <string> subs-title;
+    in property <bool> subs-busy;
+    // Sites that did not answer, or that there is nothing.
+    in property <string> subs-note;
+
+    callback open();
+    // A key, whether Ctrl and Shift are down, and whether it is being held. False when it means nothing.
+    callback key(string, bool, bool, bool) -> bool;
+    // Something from the list in control.rs, for the buttons.
+    callback act(string);
+    // On the video: false for the first click, true once it was a double one.
+    callback click-video(bool);
+    // How far it turned, and whether it is for the volume.
+    callback wheel(float, bool);
+    // A place from 0 to 1, and whether the mouse was let go there.
+    callback scrub(float, bool);
+    callback set-volume(float);
+    // A line of the list that is open. It closes the list, and may open another.
+    public function pick(id: string) {
+        let from = self.menu;
+        self.menu = MenuKind.none;
+        self.picked(from, id);
+    }
+    callback picked(MenuKind, string);
+    callback play-next();
+    // With the local model, or else with Gemini.
+    callback translate(bool);
+    callback choose-translator(bool);
+    callback show-left-changed();
+    callback open-settings();
+    callback save-key(string, string);
+    callback forget-key();
+    callback fetch-model();
+    callback stop-translating();
+    callback hover(float);
+    callback shift-subs(float);
+    callback shift-audio(float);
+    callback scale-subs(float);
+    // Up for more than zero.
+    callback move-subs(int);
+    callback pick-subs-file();
+    // False when it is not a time of this video.
+    callback go-to-time(string) -> bool;
+    callback search-subs(string);
+    callback choose-subs(int);
+    callback stop();
+}
+
+// The words next to the button under the mouse.
+export global Tip {
+    in-out property <string> text;
+    // The middle of the button.
+    in-out property <length> x;
+    in-out property <length> y;
+}
+
+export global Look {
+    out property <color> accent: #4da3ff;
+    out property <color> panel: #1b1e24fc;
+    out property <color> line: #ffffff20;
+    out property <color> dim: #ffffffb0;
+}

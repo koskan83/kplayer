@@ -1,0 +1,118 @@
+// The lists that open from the control bar, or at the mouse.
+import { ScrollView } from "std-widgets.slint";
+import { Player, MenuKind, MenuRow, Look } from "player-state.slint";
+import { Btn, Stepper, Line } from "player-parts.slint";
+
+component Row inherits Rectangle {
+    in property <MenuRow> line;
+    callback clicked <=> touch.clicked;
+    height: 34px;
+    border-radius: 5px;
+    background: touch.has-hover ? #ffffff20 : transparent;
+    accessible-role: list-item;
+    accessible-label: line.keys == "" ? line.text : line.text + ", " + line.keys;
+    accessible-item-selected: line.checked;
+    accessible-action-default => { touch.clicked(); }
+    if line.group: Rectangle { y: 0; height: 1px; background: Look.line; }
+    Text { x: 10px; width: 18px; text: line.checked ? "✓" : ""; color: Look.accent; font-size: 14px; }
+    Text { x: 32px; width: parent.width - 42px - keys.width; text: line.text; color: white; font-size: 14px; overflow: elide; }
+    keys := Text { x: parent.width - self.width - 10px; text: line.keys; color: #ffffff80; font-size: 12px; }
+    touch := TouchArea { mouse-cursor: pointer; }
+}
+
+// One of the two ways to translate.
+component Choice inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback clicked <=> touch.clicked;
+    height: 28px;
+    border-radius: 5px;
+    background: root.on ? #ffffff38 : touch.has-hover ? #ffffff18 : transparent;
+    accessible-role: radio-button;
+    accessible-label: "Μετάφραση με: " + root.text;
+    accessible-checked: root.on;
+    accessible-action-default => { touch.clicked(); }
+    Text { text: root.text; color: root.on ? white : Look.dim; font-size: 13px; }
+    touch := TouchArea { mouse-cursor: pointer; }
+}
+
+component SubtitleTools inherits VerticalLayout {
+    callback settings();
+    Line { }
+    VerticalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 6px;
+        Btn {
+            primary: true;
+            text: "Μετάφραση στα ελληνικά";
+            clicked => { Player.menu = MenuKind.none; Player.translate(Player.translate-local); }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            Rectangle {
+                height: 32px;
+                border-radius: 6px;
+                background: #ffffff10;
+                HorizontalLayout {
+                    padding: 2px;
+                    Choice { text: "Gemini"; on: !Player.translate-local; clicked => { Player.choose-translator(false); } }
+                    Choice { text: "Τοπικά"; on: Player.translate-local; clicked => { Player.choose-translator(true); } }
+                }
+            }
+            if !Player.translate-local: Btn {
+                height: 32px;
+                horizontal-stretch: 0;
+                text: "Κλειδί…";
+                accessible-label: "Κλειδί του Gemini";
+                clicked => { Player.menu = MenuKind.none; root.settings(); }
+            }
+        }
+    }
+    Line { }
+    Stepper { label: "Μέγεθος"; value: Player.sub-scale-text; step(n) => { Player.scale-subs(n * 0.1); } }
+    Stepper { label: "Καθυστέρηση"; value: Player.sub-delay-text; step(n) => { Player.shift-subs(n * 0.1); } }
+    Stepper { label: "Θέση"; value: Player.sub-place-text; step(n) => { Player.move-subs(n); } }
+    Line { }
+    Row { line: { text: "Από αρχείο…" }; clicked => { Player.menu = MenuKind.none; Player.pick-subs-file(); } }
+    Row { line: { text: "Αναζήτηση στο internet…" }; clicked => { Player.menu = MenuKind.none; Player.act("find-subs"); } }
+}
+
+export component MenuPanel inherits Rectangle {
+    in property <length> room;
+    callback settings();
+    width: 320px;
+    height: Math.min(content.preferred-height + 12px, root.room);
+    border-radius: 8px;
+    background: Look.panel;
+    border-width: 1px;
+    border-color: Look.line;
+    // Clicks between the lines must not reach the video, nor the wheel at the end of the list.
+    TouchArea { scroll-event => { accept } }
+    list := ScrollView {
+        x: 6px;
+        y: 6px;
+        width: parent.width - 12px;
+        height: parent.height - 12px;
+        content-width: self.width;
+        content-height: content.preferred-height;
+        content := VerticalLayout {
+            width: list.width;
+            for row in Player.menu-rows: Row {
+                line: row;
+                clicked => { Player.pick(row.id); }
+            }
+            if Player.menu == MenuKind.subtitles: SubtitleTools { settings => { root.settings(); } }
+            if Player.menu == MenuKind.audio: Line { }
+            if Player.menu == MenuKind.audio: Stepper {
+                label: "Καθυστέρηση";
+                value: Player.audio-delay-text;
+                step(n) => { Player.shift-audio(n * 0.1); }
+            }
+        }
+    }
+    init => {
+        // The line that is on starts in the middle of a long list.
+        list.content-y = -Math.clamp(Player.menu-at * 34px - root.room / 2, 0px, Math.max(0px, content.preferred-height + 12px - root.room));
+    }
+}

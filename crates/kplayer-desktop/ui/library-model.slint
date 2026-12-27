@@ -1,0 +1,274 @@
+// What the library shows and what it asks for. Filled in by app.rs.
+
+export enum LinkIcon { home, film, tv, folder, youtube, netflix, disney, prime, ertflix, stremio, server, plex, hidden, live, open, none }
+
+export struct Card {
+    id: string,
+    title: string,
+    subtitle: string,
+    // A few lines more, for episodes.
+    about: string,
+    image: image,
+    // There is no picture, or it did not come: this stands in for it.
+    missing: bool,
+    icon: LinkIcon,
+    progress: float,
+    // For a season: the one on screen.
+    played: bool,
+    // Channels: a favourite, how sharp it is, and where or when it can be seen.
+    star: bool,
+    badge: string,
+    note: string,
+}
+
+// Lines of posters and of landscape pictures go on to the right; the cards of the others fill the width.
+// Shortcuts are the buttons of the home page, all in one line.
+export enum RowKind { posters, wide, grid, channels, files, episode, seasons, shortcuts }
+
+export struct CardRow {
+    title: string,
+    kind: RowKind,
+    cards: [Card],
+}
+
+export enum HeaderKind { none, title, hero }
+
+export struct Header {
+    kind: HeaderKind,
+    title: string,
+    meta: string,
+    overview: string,
+    image: image,
+    missing: bool,
+    icon: LinkIcon,
+    play-text: string,
+    play-id: string,
+    can-restart: bool,
+    // Only for what the home page suggests: the reason, and the page that tells more.
+    why: string,
+    more-id: string,
+}
+
+// An entry of the bar on the left.
+export struct Link {
+    id: string,
+    title: string,
+    icon: LinkIcon,
+    current: bool,
+    // The server, above the first of its libraries.
+    heading: string,
+    heading-icon: LinkIcon,
+    // Belongs to the server above it.
+    inside: bool,
+    // Left out by the user.
+    hidden: bool,
+}
+
+export enum DownloadStage { none, choose, running, done }
+
+export enum Screen { browse, connect, login, plex, pin }
+
+export global Library {
+    in property <Screen> screen: Screen.browse;
+    in property <bool> busy;
+    in property <string> status;
+    in property <string> server-url;
+    in property <string> server-name;
+    in property <string> user-name;
+    in property <string> code;
+    in property <string> plex-code;
+    // There is none yet: a new one is chosen.
+    in property <bool> pin-new;
+
+    // Goes up by one with every page that is opened, also on the way back.
+    in property <int> page;
+    in property <string> page-title;
+    in property <bool> can-go-back;
+    in property <[CardRow]> rows;
+    in property <Header> header;
+    in-out property <length> scroll;
+    in property <[Link]> links;
+    // Some server is there.
+    in property <bool> signed-in;
+    in property <bool> jellyfin;
+    in property <bool> plex;
+    // The page of a site is on screen, below the bar.
+    in property <bool> web;
+    in property <bool> youtube;
+    // Cards in a line that fills the width.
+    in property <int> columns: 1;
+    in property <int> channel-columns: 1;
+    // Said where the cards would be.
+    in property <string> empty-text;
+
+    // Where the keyboard is among the cards. The buttons at the top of a page are line -1.
+    in-out property <int> at-row;
+    in-out property <int> at-column;
+    // The keyboard was used last, so it is shown where it is.
+    in-out property <bool> keyboard;
+    // Go up by one to move the keyboard to the search field, or back to the page.
+    in-out property <int> wants-search;
+    in-out property <int> wants-page;
+    // Where the button is that the keyboard has just reached.
+    in-out property <length> reached;
+
+    // The line above a library.
+    in property <bool> sortable;
+    in property <[string]> sorts;
+    in-out property <int> sort;
+    in property <[string]> genres;
+    in-out property <int> genre;
+    in property <bool> unwatched;
+    in property <string> count;
+
+    // The page with the channels.
+    in property <bool> tv;
+    in-out property <string> tv-filter;
+
+    // The page for choosing a folder.
+    in property <bool> folders;
+    // A folder of this computer or its network is on screen, and whether it is in the bar.
+    in property <bool> folder;
+    in property <bool> folder-pinned;
+
+    // The page with the settings.
+    in property <bool> settings;
+    in property <string> plex-name;
+    in property <bool> has-gemini;
+    in property <string> gemini-model;
+    in property <bool> has-opensubtitles;
+    in property <bool> has-subdl;
+    in property <[string]> tv-lists;
+    in property <int> hidden-count;
+    in property <bool> unlocked;
+    // Those that are hidden, once they are unlocked.
+    in property <[Link]> hidden-links;
+    in property <string> settings-problem;
+    // The sites that are shown, and all there are; `hidden` marks those that are switched off.
+    in property <[Link]> services;
+    in property <[Link]> all-services;
+
+    // The line about saving a video.
+    in-out property <DownloadStage> download-stage;
+    // There is a video on the page, or a list next to it.
+    in property <bool> download-ready;
+    in property <bool> download-list;
+    in-out property <int> download-quality;
+    in-out property <bool> download-whole;
+    in property <string> download-folder;
+    in property <string> download-folder-name;
+    in property <string> download-text;
+    in property <float> download-share;
+    in property <bool> download-saved;
+    // It was opened from the results of a search.
+    in property <bool> from-search;
+    // Sites that can be asked the same, while results are on screen.
+    in property <[Link]> elsewhere;
+    // Nothing to show yet: the ways to begin are offered instead.
+    in property <bool> welcome;
+
+    callback connect(string);
+    callback change-server();
+    callback sign-in(string, string);
+    callback sign-out();
+    callback go(string);
+    callback toggle-hidden(string);
+    callback toggle-site(string);
+    callback pin(string, string);
+    callback leave-pin();
+    // Leaves a page for signing in.
+    callback cancel();
+    callback web-step(bool);
+    callback begin-sign-in();
+    callback begin-plex();
+    callback open-plex-link();
+    callback sign-out-plex();
+    callback back();
+    callback refresh();
+    callback search(string);
+    callback search-site(string);
+    callback open(string);
+    callback play(string, bool);
+    callback need-image(string);
+    callback open-file();
+    callback begin-download();
+    callback start-download(int, bool);
+    callback close-download();
+    callback pick-download-folder(string);
+    callback usual-download-folder();
+    callback show-download();
+    callback play-download();
+    callback arrange(int, int, bool);
+    callback filter-channels(string);
+    callback toggle-star(string);
+    // "gemini", "opensubtitles" or "subdl", and the key; without one it is forgotten.
+    callback keep-key(string, string);
+    callback key-page(string);
+    callback keep-model(string);
+    callback add-list(string);
+    callback pick-list();
+    callback remove-list(int);
+    callback open-folder(string);
+    callback pick-folder();
+    callback pin-folder();
+
+    // The ways to begin, in the order they stand on the first page.
+    public function begin(n: int) {
+        if (n == 0) { root.begin-sign-in(); }
+        else if (n == 1) { root.begin-plex(); }
+        else if (n == 2) { root.open-file(); }
+        else if (n == 3) { root.go("tv"); }
+        else if (n > 3 && n - 4 < root.services.length) { root.go(root.services[n - 4].id); }
+    }
+
+    // The buttons of the home page; see home.rs.
+    public function shortcut(id: string) {
+        if (id == "open") { root.open-file(); }
+        else if (id == "jellyfin") { root.begin-sign-in(); }
+        else if (id == "plex") { root.begin-plex(); }
+        else { root.go(id); }
+    }
+
+    public pure function header-buttons() -> int {
+        return (root.header.play-id != "" ? 1 : 0) + (root.header.can-restart ? 1 : 0) + (root.header.more-id != "" ? 1 : 0);
+    }
+
+    public function press-header(n: int) {
+        if (n == 0 && root.header.play-id != "") { root.play(root.header.play-id, false); }
+        else if (n == 1 && root.header.can-restart) { root.play(root.header.play-id, true); }
+        else if (n < root.header-buttons()) { root.open(root.header.more-id); }
+    }
+}
+
+export global Icons {
+    public pure function of(icon: LinkIcon) -> image {
+        return icon == LinkIcon.home ? @image-url("icons/home.svg")
+            : icon == LinkIcon.film ? @image-url("icons/film.svg")
+            : icon == LinkIcon.tv ? @image-url("icons/tv.svg")
+            : icon == LinkIcon.live ? @image-url("icons/live.svg")
+            : icon == LinkIcon.youtube ? @image-url("icons/youtube.svg")
+            : icon == LinkIcon.netflix ? @image-url("icons/netflix.svg")
+            : icon == LinkIcon.disney ? @image-url("icons/disney.svg")
+            : icon == LinkIcon.prime ? @image-url("icons/prime.svg")
+            : icon == LinkIcon.ertflix ? @image-url("icons/ertflix.svg")
+            : icon == LinkIcon.stremio ? @image-url("icons/stremio.svg")
+            : icon == LinkIcon.hidden ? @image-url("icons/hide.svg")
+            : icon == LinkIcon.server ? @image-url("icons/server.svg")
+            : icon == LinkIcon.plex ? @image-url("icons/plex.svg")
+            : icon == LinkIcon.open ? @image-url("icons/open.svg")
+            : @image-url("icons/folder.svg");
+    }
+
+    // Tells the buttons of the home page apart at a glance.
+    public pure function tint(icon: LinkIcon) -> color {
+        return icon == LinkIcon.youtube ? #ff6b62
+            : icon == LinkIcon.netflix ? #ff5a64
+            : icon == LinkIcon.disney ? #86a8ff
+            : icon == LinkIcon.prime ? #5cc8f2
+            : icon == LinkIcon.ertflix ? #ff5c8a
+            : icon == LinkIcon.stremio ? #b39bff
+            : icon == LinkIcon.live ? #5ed6ae
+            : icon == LinkIcon.folder || icon == LinkIcon.plex ? #f0bd6a
+            : #8cc4ff;
+    }
+}

@@ -1,0 +1,151 @@
+import { LineEdit } from "std-widgets.slint";
+import { Library, LinkIcon, Icons, Screen } from "library-model.slint";
+
+// Shows where the keyboard is, around whatever it is put into.
+export component Ring inherits Rectangle {
+    in property <length> radius: 8px;
+    in property <length> gap: 3px;
+    Rectangle {
+        x: -root.gap; y: -root.gap;
+        width: root.width + 2 * root.gap;
+        height: root.height + 2 * root.gap;
+        border-radius: root.radius + root.gap;
+        border-width: 2px;
+        border-color: #8cc4ff;
+    }
+}
+
+// Lets the keyboard reach a button. The button keeps its own touch area.
+export component Reach inherits FocusScope {
+    in property <length> radius: 6px;
+    callback pressed();
+    focus-on-click: false;
+    changed has-focus => { if (self.has-focus) { Library.reached = self.absolute-position.y; } }
+    key-pressed(e) => {
+        if (e.text == Key.Return || e.text == " ") { root.pressed(); return accept; }
+        reject
+    }
+    if root.has-focus && Library.keyboard: Ring { radius: root.radius; }
+}
+
+export component Action inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> danger;
+    // Among the buttons that the arrows go through, instead of one for Tab.
+    in property <bool> own-focus: true;
+    in property <bool> ring;
+    callback clicked();
+    function press() { root.clicked(); }
+    height: 36px;
+    horizontal-stretch: 0;
+    border-radius: 6px;
+    background: root.primary ? (touch.has-hover ? #6bb2ff : #4da3ff)
+        : root.danger ? (touch.has-hover ? #d64545 : #b83a3a)
+        : (touch.has-hover ? #ffffff30 : #ffffff14);
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.press(); }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        Text {
+            text: root.text; color: root.primary ? black : white; font-size: 14px;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { Library.keyboard = false; root.press(); } }
+    if root.own-focus: Reach { pressed => { root.press(); } }
+    if root.ring: Ring { radius: 6px; }
+}
+
+// One of a few choices, or something that is on or off.
+export component Choice inherits Rectangle {
+    in property <string> text;
+    in property <bool> chosen;
+    in property <bool> own-focus: true;
+    in property <bool> ring;
+    callback clicked();
+    function press() { root.clicked(); }
+    height: 36px;
+    horizontal-stretch: 0;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.chosen ? #4da3ff : #ffffff30;
+    background: root.chosen ? #4da3ff30 : touch.has-hover ? #ffffff14 : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.chosen;
+    accessible-action-default => { root.press(); }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        Text {
+            text: root.text; color: root.chosen ? white : #ffffffc0; font-size: 14px;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { Library.keyboard = false; root.press(); } }
+    if root.own-focus: Reach { pressed => { root.press(); } }
+    if root.ring: Ring { radius: 6px; }
+}
+
+// Moves a line of cards. The keyboard moves among the cards themselves.
+export component Step inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <bool> enabled;
+    callback clicked <=> touch.clicked;
+    width: 32px; height: 32px;
+    border-radius: 16px;
+    background: !root.enabled ? transparent : touch.has-hover ? #ffffff30 : #ffffff14;
+    opacity: root.enabled ? 1 : 0.35;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { touch.clicked(); }
+    Image { width: 20px; height: 20px; source: root.icon; colorize: white; }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: self.enabled ? pointer : default; }
+}
+
+// A line of text to write. Escape gives the keyboard back to the page.
+export component Field inherits LineEdit {
+    height: 36px;
+    key-pressed(e) => {
+        if (Library.screen == Screen.browse && (e.text == Key.Escape || e.text == Key.DownArrow)) {
+            Library.wants-page += 1;
+            return accept;
+        }
+        reject
+    }
+    changed has-focus => { if (self.has-focus) { Library.reached = self.absolute-position.y; } }
+}
+
+export component Line inherits Text { color: #ffffffc0; font-size: 14px; wrap: word-wrap; }
+
+// Where a picture will be, or what stands there when there is none.
+export component Picture inherits Rectangle {
+    in property <image> source;
+    in property <bool> missing;
+    in property <LinkIcon> icon;
+    in property <string> title;
+    in property <length> icon-size: 40px;
+    border-radius: 8px;
+    clip: true;
+    background: #1f242e;
+    if root.missing: Rectangle {
+        background: @linear-gradient(160deg, #2b3547 0%, #1a1f29 70%);
+        VerticalLayout {
+            padding: 12px;
+            spacing: 10px;
+            alignment: center;
+            HorizontalLayout { alignment: center; Image { width: root.icon-size; height: self.width; source: Icons.of(root.icon); colorize: #8cc4ff90; } }
+            if root.title != "": Text {
+                text: root.title; color: #ffffffd0; font-size: 14px; font-weight: 600; max-height: 76px;
+                wrap: word-wrap; overflow: elide; horizontal-alignment: center;
+            }
+        }
+    }
+    if !root.missing: Image { width: 100%; height: 100%; source: root.source; image-fit: cover; }
+}

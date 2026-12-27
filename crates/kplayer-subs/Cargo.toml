@@ -1,0 +1,12 @@
+[package]
+name = "kplayer-subs"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[dependencies]
+encoding_rs = "0.8.44"
+kplayer-fetch = { version = "0.1.0", path = "../kplayer-fetch" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }

@@ -3,8 +3,12 @@
 
 use crate::app::Msg;
 use crate::store;
+use kplayer_jellyfin::Item;
+use serde::Deserialize;
 use slint::PhysicalSize;
+use std::collections::HashMap;
 use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
 use wry::dpi::{PhysicalPosition, PhysicalSize as Size};
 use wry::{NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, Theme};
 
@@ -31,6 +35,14 @@ const SEARCH_DISNEY: &str = r#"(() => {
         }
     }, 250);
 })();"#;
+/// Tells whether the user is signed in, and reads what a site has found.
+const SITES: &str = include_str!("sites.js");
+/// How long a site may take to find something.
+const FIND_WITHIN: Duration = Duration::from_secs(25);
+/// Results taken from one site.
+const MOST: usize = 30;
+/// The kind of an item that is a page of a site.
+pub const PAGE: &str = "Page";
 const PAUSE: &str = "document.querySelectorAll('video').forEach(v => v.pause());";
 /// Height of the bar above the page; must match library.slint.
 const TOP: f32 = 60.0;
@@ -42,11 +54,13 @@ pub enum Site {
     Youtube,
     Netflix,
     Disney,
+    Prime,
+    Ertflix,
     Stremio,
 }
 
 impl Site {
-    pub const ALL: [Site; 4] = [Site::Youtube, Site::Netflix, Site::Disney, Site::Stremio];
+    pub const ALL: [Site; 6] = [Site::Youtube, Site::Netflix, Site::Disney, Site::Prime, Site::Ertflix, Site::Stremio];
 
     /// What the bar on the left calls it.
     pub fn id(self) -> &'static str {
@@ -54,6 +68,8 @@ impl Site {
             Site::Youtube => "youtube",
             Site::Netflix => "netflix",
             Site::Disney => "disney",
+            Site::Prime => "prime",
+            Site::Ertflix => "ertflix",
             Site::Stremio => "stremio",
         }
     }
@@ -63,6 +79,8 @@ impl Site {
             Site::Youtube => "YouTube",
             Site::Netflix => "Netflix",
             Site::Disney => "Disney+",
+            Site::Prime => "Prime Video",
+            Site::Ertflix => "ERTFLIX",
             Site::Stremio => "Stremio",
         }
     }
@@ -72,6 +90,8 @@ impl Site {
             Site::Youtube => "https://www.youtube.com/",
             Site::Netflix => "https://www.netflix.com/",
             Site::Disney => "https://www.disneyplus.com/",
+            Site::Prime => "https://www.primevideo.com/",
+            Site::Ertflix => "https://www.ertflix.gr/",
             Site::Stremio => "https://web.stremio.com/",
         }
     }
@@ -83,9 +103,141 @@ impl Site {
             Site::Netflix => "https://www.netflix.com/search?q=",
             // Read by SEARCH_DISNEY.
             Site::Disney => "https://www.disneyplus.com/browse/home?kplayer=",
+            Site::Prime => "https://www.primevideo.com/search?phrase=",
+            // Read by search_ertflix.js.
+            Site::Ertflix => "https://www.ertflix.gr/#/search?kplayer=",
             Site::Stremio => "https://web.stremio.com/#/search?search=",
         };
         format!("{start}{}", encoded(term))
+    }
+
+    /// Their pages never say that somebody is signed in; what they find they show to everyone, so they
+    /// are asked either way.
+    pub fn is_open(self) -> bool {
+        matches!(self, Site::Prime | Site::Ertflix)
+    }
+
+    /// Where it shows whether the user is signed in, without telling it what is searched for.
+    fn door(self) -> &'static str {
+        match self {
+            // The first page of the others is the same for everyone, or leads on by itself.
+            Site::Disney => "https://www.disneyplus.com/browse/home",
+            _ => self.home(),
+        }
+    }
+
+    /// What types the words of a search, where the site has no address for one.
+    fn search_script(self) -> &'static str {
+        match self {
+            Site::Disney => SEARCH_DISNEY,
+            Site::Ertflix => include_str!("search_ertflix.js"),
+            _ => "",
+        }
+    }
+
+    /// The site and the address behind an item that one of them has found.
+    pub fn of(item: &Item) -> Option<(Site, &str)> {
+        let site = Site::ALL.into_iter().find(|s| item.collection_type.as_deref() == Some(s.id()))?;
+        (item.kind == PAGE).then_some((site, item.id.as_str()))
+    }
+}
+
+#[derive(Deserialize)]
+struct Answer {
+    items: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+struct Entry {
+    title: String,
+    #[serde(default)]
+    about: String,
+    url: String,
+    #[serde(default)]
+    image: Option<String>,
+}
+
+/// What a page says it has found. It is only believed about its own site.
+fn answer(site: Site, text: &str) -> Option<Vec<Item>> {
+    let answer: Answer = serde_json::from_str(text).ok()?;
+    let good = answer.items.into_iter().filter(|e| e.url.starts_with("https://") && belongs_here(site, &e.url));
+    let item = |e: Entry| {
+        let image = e.image.filter(|i| i.starts_with("https://"));
+        Item {
+            id: e.url,
+            name: Some(e.title.trim().into()),
+            kind: PAGE.into(),
+            collection_type: Some(site.id().into()),
+            overview: Some(e.about),
+            image_tags: image.map(|i| HashMap::from([("Primary".into(), i)])),
+            ..Default::default()
+        }
+    };
+    Some(good.take(MOST).map(item).collect())
+}
+
+/// A page that nobody sees, where a site is searched the way the user would.
+pub struct Finder {
+    site: Site,
+    // Dropped before the context it lives in.
+    view: WebView,
+    _context: WebContext,
+    /// The page with the results, until it is known that the user is signed in.
+    then: Option<String>,
+    until: Instant,
+}
+
+impl Finder {
+    /// `known`: the user is signed in there, as far as we know. `search` comes back with the answers.
+    pub fn new(site: Site, term: &str, known: bool, search: u64, window: &slint::Window, tx: &Sender<Msg>) -> wry::Result<Self> {
+        let mut context = WebContext::new(Some(store::data_dir().join("web")));
+        let results = site.search(term);
+        let (url, then) = if known || site.is_open() { (results, None) } else { (site.door().into(), Some(results)) };
+        let tx = tx.clone();
+        let handle = window.window_handle();
+        // Beside the window instead of hidden: hidden pages do not finish drawing themselves.
+        let size = window.size();
+        let place = (size.width.max(1) as i32 + 100, 0, 1280, 1000);
+        let view = WebViewBuilder::new_with_web_context(&mut context)
+            .with_url(&url)
+            .with_bounds(rect(place))
+            .with_focused(false)
+            .with_theme(Theme::Dark)
+            .with_hotkeys_zoom(true)
+            .with_devtools(false)
+            .with_initialization_script(format!("({SITES})(true, {});", site.is_open()))
+            .with_initialization_script(site.search_script())
+            .with_ipc_handler(move |message| {
+                let _ = match message.body().as_str() {
+                    "in" => tx.send(Msg::FinderSigned(search, site, true)),
+                    "out" if site.is_open() => Ok(()),
+                    "out" => tx.send(Msg::FinderSigned(search, site, false)),
+                    text => match answer(site, text) {
+                        Some(items) => tx.send(Msg::Found(search, site, items)),
+                        None => Ok(()),
+                    },
+                };
+            })
+            .with_navigation_handler(move |url| belongs_here(site, &url))
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            .with_download_started_handler(|_, _| false)
+            .build_as_child(&handle)?;
+        Ok(Self { site, view, _context: context, then, until: Instant::now() + FIND_WITHIN })
+    }
+
+    pub fn site(&self) -> Site {
+        self.site
+    }
+
+    pub fn is_late(&self) -> bool {
+        Instant::now() > self.until
+    }
+
+    /// Goes on to the results, once the user turns out to be signed in.
+    pub fn signed_in(&mut self) {
+        if let Some(url) = self.then.take() {
+            note(self.view.load_url(&url));
+        }
     }
 }
 
@@ -116,10 +268,23 @@ fn belongs_here(site: Site, url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else { return false };
     let (host, path) = rest.split_once(['/', '?', '#']).unwrap_or((rest, ""));
     let labels: Vec<_> = host.rsplit('.').collect();
+    // example.com, example.gr, example.co.uk
+    let any_country = |name: &str| match labels[..] {
+        ["com", n, ..] => n == name,
+        [country, n, ..] if n == name => country.len() == 2,
+        [country, "com" | "co", n, ..] => n == name && country.len() == 2,
+        _ => false,
+    };
     match site {
         Site::Youtube => {}
         Site::Netflix => return matches!(labels[..], ["com", "netflix", ..]),
         Site::Disney => return matches!(labels[..], ["com", "disneyplus", ..]),
+        // Signing in happens at Amazon; the shop itself stays out.
+        Site::Prime => {
+            let sign_in = ["ap/", "ax/", "gp/video"].iter().any(|p| path.starts_with(p));
+            return matches!(labels[..], ["com", "primevideo", ..]) || any_country("amazon") && sign_in;
+        }
+        Site::Ertflix => return matches!(labels[..], ["gr", "ertflix", ..]),
         // Its other pages, such as signing in with Facebook, are meant for a window of their own.
         Site::Stremio => return matches!(labels[..], ["com", "stremio", "web"] | ["io", "strem", "app"]),
     }
@@ -127,11 +292,7 @@ fn belongs_here(site: Site, url: &str) -> bool {
         // Links in descriptions go through this page.
         ["com", "youtube", ..] => path != "redirect" && !path.starts_with("redirect?"),
         ["be", "youtu"] => true,
-        // google.com, google.gr, google.co.uk
-        ["com", "google", ..] => true,
-        [country, "google", ..] => country.len() == 2,
-        [country, "com" | "co", "google", ..] => country.len() == 2,
-        _ => false,
+        _ => any_country("google"),
     }
 }
 
@@ -172,9 +333,14 @@ impl Web {
             .with_hotkeys_zoom(true)
             .with_devtools(false)
             .with_initialization_script(WATCH_FULLSCREEN)
-            .with_initialization_script(if site == Site::Disney { SEARCH_DISNEY } else { "" })
+            .with_initialization_script(site.search_script())
+            .with_initialization_script(format!("({SITES})(false);"))
             .with_ipc_handler(move |message| {
-                let _ = full.send(Msg::WebFullscreen(site, message.body() == "full"));
+                let _ = match message.body().as_str() {
+                    "in" => full.send(Msg::WebSigned(site, true)),
+                    "out" => full.send(Msg::WebSigned(site, false)),
+                    what => full.send(Msg::WebFullscreen(site, what == "full")),
+                };
             })
             .with_navigation_handler(move |url| {
                 let here = belongs_here(site, &url);
@@ -317,12 +483,59 @@ mod tests {
     }
 
     #[test]
+    fn keeps_to_prime_video() {
+        for url in [
+            "https://www.primevideo.com/detail/0Q",
+            "https://eu.primevideo.com/auth/return?_t=1",
+            "https://www.amazon.com/ap/signin?x=1",
+            "https://www.amazon.co.uk/ap/signin",
+            "https://www.amazon.de/gp/video/storefront",
+        ] {
+            assert!(belongs_here(Site::Prime, url), "{url}");
+        }
+        for url in [
+            "https://www.amazon.de/",
+            "https://www.amazon.com/gp/cart",
+            "https://primevideo.com.evil.example/",
+            "https://amazon.evil.example/ap/signin",
+            "http://www.primevideo.com/",
+        ] {
+            assert!(!belongs_here(Site::Prime, url), "{url}");
+        }
+    }
+
+    #[test]
+    fn keeps_to_ertflix() {
+        assert!(belongs_here(Site::Ertflix, "https://www.ertflix.gr/#/details/ERT_M002243"));
+        assert!(!belongs_here(Site::Ertflix, "https://www.ert.gr/cookies/"));
+        assert!(!belongs_here(Site::Ertflix, "https://ertflix.gr.evil.example/"));
+    }
+
+    #[test]
     fn searches_stay_on_their_site() {
         for site in Site::ALL {
             let url = site.search("Τι & πώς?");
             assert!(url.ends_with("=%CE%A4%CE%B9%20%26%20%CF%80%CF%8E%CF%82%3F"), "{url}");
             assert!(belongs_here(site, &url) && belongs_here(site, site.home()), "{url}");
         }
+    }
+
+    #[test]
+    fn believes_a_site_only_about_itself() {
+        let text = r#"{"items": [
+            {"title": " Α ", "about": "Κανάλι · 1:00", "url": "https://www.youtube.com/watch?v=a", "image": "https://i.ytimg.com/a.jpg"},
+            {"title": "Β", "url": "https://www.youtube.com/watch?v=b", "image": "file:///C:/x.png"},
+            {"title": "Γ", "url": "https://evil.example/"},
+            {"title": "Δ", "url": "about:blank"}
+        ]}"#;
+        let items = answer(Site::Youtube, text).unwrap();
+        assert_eq!(items.iter().map(Item::title).collect::<Vec<_>>(), ["Α", "Β"]);
+        assert_eq!(Site::of(&items[0]), Some((Site::Youtube, "https://www.youtube.com/watch?v=a")));
+        assert_eq!(items[0].image_tags.as_ref().unwrap()["Primary"], "https://i.ytimg.com/a.jpg");
+        assert!(items[1].image_tags.is_none());
+        assert_eq!(answer(Site::Youtube, r#"{"items": []}"#), Some(vec![]));
+        assert_eq!(answer(Site::Youtube, "normal"), None);
+        assert_eq!(Site::of(&Item { kind: "Movie".into(), ..Default::default() }), None);
     }
 
     #[test]

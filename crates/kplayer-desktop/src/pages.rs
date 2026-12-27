@@ -1,8 +1,10 @@
 //! What each library page contains. Runs on worker threads; knows nothing about the UI.
 
+use crate::{folders, home as own};
 use crate::sources::{Client, Sources};
 use crate::web::Site;
 use kplayer_jellyfin::{Error, Item};
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Place {
@@ -13,6 +15,11 @@ pub enum Place {
     Search(String),
     /// A site shown as it is.
     Web(Site),
+    /// The channels of the television.
+    Tv,
+    /// Where to choose a folder of this computer or its network.
+    Files,
+    Settings,
 }
 
 impl Place {
@@ -22,9 +29,17 @@ impl Place {
             Place::Folder(item) | Place::Title(item) => item.title().to_string(),
             Place::Search(term) => format!("Αναζήτηση: {term}"),
             Place::Web(site) => site.title().into(),
+            Place::Tv => "Τηλεόραση".into(),
+            Place::Files => "Φάκελοι".into(),
+            Place::Settings => "Ρυθμίσεις".into(),
         }
     }
 }
+
+/// The line with what was begun and not finished.
+pub const RESUME: &str = "Συνέχισε να βλέπεις";
+/// What the lines with the latest of each library begin with.
+pub const NEWS: &str = "Νέα: ";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Layout {
@@ -34,6 +49,10 @@ pub enum Layout {
     Grid,
     /// Landscape pictures from many places.
     Stills,
+    /// Logos of channels, wrapped like posters.
+    Channels,
+    /// Folders and videos, wrapped like channels.
+    Files,
 }
 
 impl Layout {
@@ -68,7 +87,7 @@ pub enum Top {
 pub struct Page {
     pub top: Option<Top>,
     pub sections: Vec<Section>,
-    /// The libraries, when the page had to look them up.
+    /// The libraries, also the hidden ones, when the page had to look them up.
     pub views: Option<Vec<Item>>,
     /// What could not be shown, when there is something else to show.
     pub problem: Option<String>,
@@ -114,7 +133,7 @@ fn play(item: Item) -> Play {
 }
 
 /// The episode to offer: one already started, else the first unwatched, else the first.
-fn next_episode(episodes: &[Item]) -> Option<&Item> {
+pub fn next_episode(episodes: &[Item]) -> Option<&Item> {
     episodes
         .iter()
         .find(|e| e.resume_position() > 0.0)
@@ -222,12 +241,20 @@ struct Part {
     latest: Vec<Vec<Item>>,
 }
 
-fn part(client: &Client) -> kplayer_jellyfin::Result<Part> {
-    let views: Vec<_> = client.views()?.into_iter().filter(is_supported).collect();
+/// The hidden libraries that a server has.
+fn hidden_of(views: &[Item], hidden: &BTreeSet<String>) -> Vec<String> {
+    views.iter().map(|v| v.id.clone()).filter(|id| hidden.contains(id)).collect()
+}
+
+fn part(client: &Client, hidden: &BTreeSet<String>) -> kplayer_jellyfin::Result<Part> {
+    let all = client.views()?;
+    let out = hidden_of(&all, hidden);
+    let views: Vec<_> = all.into_iter().filter(is_supported).collect();
     let (resume, next_up, latest) = std::thread::scope(|s| {
-        let resume = s.spawn(|| client.resume());
-        let next_up = s.spawn(|| client.next_up());
-        let latest: Vec<_> = views.iter().map(|v| s.spawn(|| client.latest(v))).collect();
+        let resume = s.spawn(|| client.resume(&out));
+        let next_up = s.spawn(|| client.next_up(&out));
+        let new = |v: &Item| if hidden.contains(&v.id) { Ok(Vec::new()) } else { client.latest(v) };
+        let latest: Vec<_> = views.iter().map(|v| s.spawn(move || new(v))).collect();
         (resume.join().unwrap(), next_up.join().unwrap(), latest.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>())
     });
     // A library that cannot list its latest items should not hide the others.
@@ -237,28 +264,40 @@ fn part(client: &Client) -> kplayer_jellyfin::Result<Part> {
 
 fn home(sources: &Sources) -> Result<Page> {
     let clients = sources.all();
-    let (parts, problem) = ask_all(&clients, part)?;
+    let begun = own::still_there(own::without_hidden(sources.begun.clone(), &sources.hidden));
+    let answers = ask_all(&clients, |c| part(c, &sources.hidden));
+    let begun = begun();
+    let (parts, problem) = match answers {
+        // What is on this computer can be watched without the servers.
+        Err(Failure { error, .. }) if error != Error::Unauthorized && !begun.is_empty() => {
+            let problem = Some(format!("Κάτι πήγε στραβά: {error}"));
+            let top = Some(hero(begun[0].clone(), RESUME));
+            return Ok(Page { top, sections: vec![section(RESUME, Layout::Stills, begun)], views: None, problem });
+        }
+        answers => answers?,
+    };
     let (mut views, mut resume, mut next_up, mut news) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let several = clients.len() > 1;
     for (client, part) in parts {
         for (view, items) in part.views.iter().zip(part.latest) {
             let from = if several { format!(" ({})", client.label()) } else { String::new() };
-            news.push(section(&format!("Νέα: {}{from}", view.title()), Layout::Posters, items));
+            news.push(section(&format!("{NEWS}{}{from}", view.title()), Layout::Posters, items));
         }
         views.extend(part.views);
         resume.push(part.resume);
         next_up.push(part.next_up);
     }
+    resume.push(begun);
     let (resume, next_up) = (in_turn(resume), in_turn(next_up));
     let new = news.iter().flat_map(|s| &s.items).find(|i| i.is_playable());
-    let first = [(resume.first(), "Συνέχισε να βλέπεις"), (next_up.first(), "Επόμενο επεισόδιο"), (new, "Νέο στη βιβλιοθήκη")];
+    let first = [(resume.first(), RESUME), (next_up.first(), "Επόμενο επεισόδιο"), (new, "Νέο στη βιβλιοθήκη")];
     let top = first.into_iter().find_map(|(item, why)| Some((item?, why))).map(|(item, why)| {
         // Lists leave the description out.
         let full = sources.of(&item.id).and_then(|c| c.item(&item.id).ok());
         hero(full.unwrap_or_else(|| item.clone()), why)
     });
     let mut sections = vec![
-        section("Συνέχισε να βλέπεις", Layout::Stills, resume),
+        section(RESUME, Layout::Stills, resume),
         section("Επόμενα επεισόδια", Layout::Stills, next_up),
     ];
     sections.extend(news);
@@ -267,10 +306,18 @@ fn home(sources: &Sources) -> Result<Page> {
 
 fn search(sources: &Sources, term: &str) -> Result<Page> {
     let clients = sources.all();
-    let (found, problem) = ask_all(&clients, |c| c.search(term))?;
-    let title = |c: &Client| if clients.len() > 1 { c.label() } else { String::new() };
-    let sections = found.into_iter().map(|(c, items)| section(&title(c), Layout::Grid, items)).collect();
+    let (found, problem) = ask_all(&clients, |c| {
+        let views = if sources.hidden.is_empty() { Vec::new() } else { c.views()? };
+        c.search(term, &hidden_of(&views, &sources.hidden))
+    })?;
+    let sections = found.into_iter().map(|(c, items)| section(&c.label(), Layout::Posters, items)).collect();
     Ok(filled(Page { sections, problem, ..Default::default() }))
+}
+
+/// What a site has found, as a line of its own.
+pub fn found(site: Site, items: Vec<Item>) -> Section {
+    // The others have landscape pictures.
+    section(site.title(), if site == Site::Stremio { Layout::Posters } else { Layout::Stills }, items)
 }
 
 fn filled(mut page: Page) -> Page {
@@ -294,12 +341,18 @@ fn single(client: &Client, place: &Place) -> kplayer_jellyfin::Result<Page> {
         Place::Folder(parent) => {
             Ok(filled(Page { sections: vec![section("", Layout::Grid, client.children(parent)?)], ..Default::default() }))
         }
-        Place::Home | Place::Search(_) | Place::Web(_) => Ok(Page::default()),
+        Place::Home | Place::Search(_) | Place::Web(_) | Place::Tv | Place::Files | Place::Settings => Ok(Page::default()),
     }
 }
 
 pub fn fetch(sources: &Sources, place: &Place) -> Result<Page> {
+    if let Place::Folder(item) = place {
+        if let Some(path) = folders::path(item) {
+            return Ok(folders::open(path, &sources.hidden));
+        }
+    }
     match place {
+        Place::Files => Ok(folders::all(&sources.folders, &sources.hidden)),
         Place::Title(item) | Place::Folder(item) => {
             let gone = || Failure { jellyfin: false, error: Error::Network("ο server δεν είναι συνδεδεμένος".into()) };
             let client = sources.of(&item.id).ok_or_else(gone)?;
@@ -307,7 +360,7 @@ pub fn fetch(sources: &Sources, place: &Place) -> Result<Page> {
         }
         Place::Home => home(sources),
         Place::Search(term) => search(sources, term),
-        Place::Web(_) => Ok(Page::default()),
+        Place::Web(_) | Place::Tv | Place::Settings => Ok(Page::default()),
     }
 }
 

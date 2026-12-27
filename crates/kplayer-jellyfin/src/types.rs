@@ -62,6 +62,11 @@ pub struct Item {
     pub overview: Option<String>,
     pub production_year: Option<i32>,
     pub run_time_ticks: Option<i64>,
+    /// When it came to the library: text that is in the order of time within one server.
+    pub date_created: Option<String>,
+    /// From 0 to 10.
+    pub community_rating: Option<f32>,
+    pub genres: Vec<String>,
     pub index_number: Option<i32>,
     pub parent_index_number: Option<i32>,
     pub series_name: Option<String>,
@@ -76,6 +81,9 @@ pub struct Item {
     pub user_data: Option<UserData>,
     /// Prepared preview pictures: by media source, then by width.
     pub trickplay: Option<HashMap<String, HashMap<String, TrickplayInfo>>>,
+    /// The id of the library it is in, where the server says so. Jellyfin does not.
+    #[serde(skip)]
+    pub library: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

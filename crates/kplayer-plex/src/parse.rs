@@ -26,6 +26,10 @@ pub fn number(v: &Value, field: &str) -> Option<i64> {
     }
 }
 
+fn decimal(v: &Value, field: &str) -> Option<f32> {
+    v[field].as_f64().or_else(|| v[field].as_str()?.parse().ok()).map(|n| n as f32)
+}
+
 pub fn flag(v: &Value, field: &str) -> bool {
     v[field].as_bool().unwrap_or_else(|| number(v, field) == Some(1))
 }
@@ -38,6 +42,10 @@ fn poster(path: Option<String>) -> Option<HashMap<String, String>> {
     path.map(|p| HashMap::from([("Primary".to_string(), p)]))
 }
 
+fn section_id(machine: &str, key: &str) -> String {
+    format!("{ID}{machine}:{SECTION}{key}")
+}
+
 /// A library, if it has videos.
 pub fn section(machine: &str, v: &Value) -> Option<Item> {
     let kind = match text(v, "type")?.as_str() {
@@ -46,7 +54,7 @@ pub fn section(machine: &str, v: &Value) -> Option<Item> {
         _ => return None,
     };
     Some(Item {
-        id: format!("{ID}{machine}:{SECTION}{}", text(v, "key")?),
+        id: section_id(machine, &text(v, "key")?),
         name: text(v, "title"),
         kind: "CollectionFolder".into(),
         collection_type: Some(kind.into()),
@@ -79,6 +87,10 @@ pub fn item(machine: &str, v: &Value) -> Option<Item> {
         overview: text(v, "summary"),
         production_year: small("year"),
         run_time_ticks: number(v, "duration").map(|ms| ms * TICKS_PER_MS),
+        // All of the same length, so that they compare as text.
+        date_created: number(v, "addedAt").map(|s| format!("{s:012}")),
+        community_rating: decimal(v, "audienceRating").or_else(|| decimal(v, "rating")),
+        genres: list(v, "Genre").iter().filter_map(|g| text(g, "tag")).collect(),
         index_number: small("index"),
         parent_index_number: small("parentIndex"),
         series_name: text(v, "grandparentTitle").filter(|_| is_episode),
@@ -88,6 +100,7 @@ pub fn item(machine: &str, v: &Value) -> Option<Item> {
         series_primary_image_tag: text(v, "grandparentThumb").filter(|_| is_episode),
         backdrop_image_tags: text(v, "art").into_iter().collect(),
         user_data: Some(UserData { playback_position_ticks: number(v, "viewOffset").unwrap_or(0) * TICKS_PER_MS, played }),
+        library: text(v, "librarySectionID").map(|key| section_id(machine, &key)),
         ..Default::default()
     })
 }
@@ -115,12 +128,15 @@ mod tests {
             "abc",
             &json!({ "type": "episode", "ratingKey": "12", "title": "Τίτλος", "index": 2, "parentIndex": 1, "duration": 100_000,
                 "viewOffset": 25_000, "grandparentRatingKey": "10", "grandparentTitle": "Σειρά",
-                "thumb": "/t", "grandparentThumb": "/g", "art": "/a", "year": "2020" }),
+                "thumb": "/t", "grandparentThumb": "/g", "art": "/a", "year": "2020",
+                "addedAt": 1_700_000_000, "rating": "7.5", "Genre": [{ "tag": "Δράμα" }] }),
         )
         .unwrap();
         assert_eq!((e.id.as_str(), e.series_id.as_deref()), ("plex:abc:12", Some("plex:abc:10")));
         assert_eq!((e.episode_code().as_deref(), e.progress(), e.production_year), (Some("S01E02"), 0.25, Some(2020)));
         assert_eq!((e.image().unwrap().tag, e.backdrop().unwrap().tag), ("/t".into(), "/a".into()));
+        assert_eq!((e.date_created.as_deref(), e.community_rating), (Some("001700000000"), Some(7.5)));
+        assert_eq!(e.genres, ["Δράμα"]);
         let series = series_of(&e).unwrap();
         assert_eq!((series.title(), series.image().unwrap().tag.as_str()), ("Σειρά", "/g"));
     }

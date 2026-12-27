@@ -53,9 +53,9 @@ fn browses_library() {
     assert_eq!(c.children(&views[0]).unwrap().len(), 60);
     assert_eq!(c.children(&views[1]).unwrap()[0].kind, "Series");
     assert_eq!(c.latest("v1").unwrap().len(), 20);
-    assert_eq!(c.next_up().unwrap()[0].episode_code().as_deref(), Some("S01E02"));
+    assert_eq!(c.next_up(&[]).unwrap()[0].episode_code().as_deref(), Some("S01E02"));
     assert_eq!(c.episodes("s1").unwrap().len(), 5);
-    assert_eq!(c.search("ταινία & 7").unwrap()[0].title(), "Ταινία 7");
+    assert_eq!(c.search("ταινία & 7", &[]).unwrap()[0].title(), "Ταινία 7");
 }
 
 #[test]
@@ -88,6 +88,10 @@ fn plays_original_file_and_remembers_position() {
     c.report(&stream, Report::Started, 0.0, false).unwrap();
     c.report(&stream, Report::Stopped, 12.5, false).unwrap();
     assert_eq!(state.lock().unwrap().reports[1].1["PositionTicks"], 125_000_000);
-    assert_eq!(c.resume().unwrap()[0].resume_position(), 12.5);
+    assert_eq!(c.resume(&[]).unwrap()[0].resume_position(), 12.5);
+    // Without what is in a library.
+    let hidden = |id: &str| [id.to_string()];
+    let found = |id: &str| [c.resume(&hidden(id)), c.next_up(&hidden(id)), c.search("7", &hidden(id))].map(|l| l.unwrap().len());
+    assert_eq!((found("v1"), found("v2")), ([0, 1, 0], [1, 0, 1]));
     assert_eq!(c.item("m3").unwrap().progress(), 0.625);
 }

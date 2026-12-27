@@ -1,7 +1,9 @@
 //! The servers that are signed in to. The id of an item tells which of them it is from.
 
+use crate::{files, folders};
 use kplayer_jellyfin::{self as jellyfin, Error, ImageRef, Item, Report, Result, Stream, Trickplay};
 use kplayer_plex::{self as plex, RemoteFile};
+use std::collections::BTreeSet;
 
 #[derive(Clone)]
 pub enum Client {
@@ -28,12 +30,13 @@ impl Client {
         either!(self, c => c.views())
     }
 
-    pub fn resume(&self) -> Result<Vec<Item>> {
-        either!(self, c => c.resume())
+    /// `hidden`: libraries of this server to leave out, here and below.
+    pub fn resume(&self, hidden: &[String]) -> Result<Vec<Item>> {
+        either!(self, c => c.resume(hidden))
     }
 
-    pub fn next_up(&self) -> Result<Vec<Item>> {
-        either!(self, c => c.next_up())
+    pub fn next_up(&self, hidden: &[String]) -> Result<Vec<Item>> {
+        either!(self, c => c.next_up(hidden))
     }
 
     pub fn latest(&self, view: &Item) -> Result<Vec<Item>> {
@@ -47,8 +50,8 @@ impl Client {
         either!(self, c => c.children(parent))
     }
 
-    pub fn search(&self, term: &str) -> Result<Vec<Item>> {
-        either!(self, c => c.search(term))
+    pub fn search(&self, term: &str, hidden: &[String]) -> Result<Vec<Item>> {
+        either!(self, c => c.search(term, hidden))
     }
 
     pub fn item(&self, id: &str) -> Result<Item> {
@@ -119,6 +122,12 @@ impl Client {
 pub struct Sources {
     pub jellyfin: Option<jellyfin::Client>,
     pub plex: Vec<plex::Client>,
+    /// Libraries that the user does not want to see.
+    pub hidden: BTreeSet<String>,
+    /// Folders that the user has added.
+    pub folders: Vec<String>,
+    /// Videos of this computer that were begun, for the home page.
+    pub begun: Vec<Item>,
 }
 
 impl Sources {
@@ -133,6 +142,9 @@ impl Sources {
 
     /// The server that something is from.
     pub fn of(&self, id: &str) -> Option<Client> {
+        if folders::path_of(id).is_some() || id.starts_with(files::ID) {
+            return None;
+        }
         if id.starts_with(plex::ID) {
             return self.plex.iter().find(|c| c.owns(id)).cloned().map(Client::Plex);
         }

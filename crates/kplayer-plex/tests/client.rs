@@ -48,7 +48,7 @@ fn browses_library() {
     assert_eq!(c.latest(&views[0]).unwrap().len(), 20);
     let series = c.latest(&views[1]).unwrap();
     assert_eq!((series.len(), series[0].kind.as_str(), series[0].id.clone()), (1, "Series", id("500")));
-    assert_eq!(c.search("ταινία & 7").unwrap().iter().map(|i| i.kind.as_str()).collect::<Vec<_>>(), ["Movie", "Series"]);
+    assert_eq!(c.search("ταινία & 7", &[]).unwrap().iter().map(|i| i.kind.as_str()).collect::<Vec<_>>(), ["Movie", "Series"]);
     assert_eq!(c.item("m3").unwrap_err(), Error::Status(404));
     assert!(c.owns(&id("101")) && !c.owns("101") && !c.owns("plex:other:101"));
 }
@@ -81,8 +81,15 @@ fn plays_original_file_and_remembers_position() {
     c.report(&stream, Report::Stopped, 12.5, false).unwrap();
     let last = state.lock().unwrap().log.last().cloned().unwrap();
     assert!(last.starts_with("POST /:/timeline?ratingKey=103&") && last.ends_with("&state=stopped&time=12500&duration=20000"));
-    assert_eq!(c.resume().unwrap().iter().map(|i| i.resume_position()).collect::<Vec<_>>(), [12.5]);
-    assert_eq!(c.next_up().unwrap()[0].id, id("512"));
+    assert_eq!(c.resume(&[]).unwrap().iter().map(|i| i.resume_position()).collect::<Vec<_>>(), [12.5]);
+    assert_eq!(c.next_up(&[]).unwrap()[0].id, id("512"));
+    // Without what is in a library.
+    let views = c.views().unwrap();
+    let found = |n: usize| {
+        let hidden = [views[n].id.clone()];
+        [c.resume(&hidden), c.next_up(&hidden), c.search("7", &hidden)].map(|l| l.unwrap().len())
+    };
+    assert_eq!((found(0), found(1)), ([0, 1, 1], [1, 0, 1]));
 }
 
 #[test]

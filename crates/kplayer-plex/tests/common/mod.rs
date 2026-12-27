@@ -127,7 +127,7 @@ fn send_file(stream: &mut TcpStream, path: PathBuf, range: Option<&String>) -> s
 
 fn item(s: &State, key: &str, kind: &str, title: String, extra: Value) -> Value {
     let mut v = json!({
-        "ratingKey": key, "key": format!("/library/metadata/{key}"), "type": kind, "title": title, "year": 2023,
+        "librarySectionID": if kind == "movie" { 1 } else { 2 }, "ratingKey": key, "key": format!("/library/metadata/{key}"), "type": kind, "title": title, "year": 2023,
         "summary": "Μια περιγραφή από το Plex.", "duration": 20_000,
         "thumb": format!("/library/metadata/{key}/thumb/1"), "art": format!("/library/metadata/{key}/art/1"),
     });
@@ -146,7 +146,7 @@ fn show(s: &State) -> Value {
 
 /// 100 + n; its file has subtitles beside it.
 fn movie(s: &State, n: u32) -> Value {
-    item(s, &(100 + n).to_string(), "movie", format!("Ταινία Plex {n}"), json!({}))
+    item(s, &(100 + n).to_string(), "movie", format!("Ταινία Plex {n}"), json!({ "addedAt": 1_700_000_000 + n * 7919 % 60, "year": 1990 + n % 30 }))
 }
 
 /// 500 + 10 * season + n. Season 0 has the specials.

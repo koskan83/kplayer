@@ -1,22 +1,36 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod control;
+mod discs;
 mod download;
 mod files;
+mod folders;
+mod home;
 mod images;
 mod instance;
+mod keys;
 mod menus;
+mod names;
+mod osd;
 mod overlay;
 mod pages;
+mod pin;
 mod previews;
+mod register;
+mod shelf;
 mod sources;
 mod store;
+mod subsearch;
+mod thumbs;
+mod titlebar;
 mod translation;
+mod tv;
 mod web;
 
 use app::{App, Msg};
+use control::Control;
 use kplayer_mpv::{Event, Mpv};
-use pages::clock;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use slint::{CloseRequestResponse, ComponentHandle, Global, ModelRc, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
@@ -27,7 +41,7 @@ use std::time::Duration;
 
 slint::include_modules!();
 
-type Shared = Rc<RefCell<Option<Mpv>>>;
+pub type Shared = Rc<RefCell<Option<Mpv>>>;
 
 /// libmpv next to the executable, or in `vendor/mpv` while developing.
 fn libmpv_path() -> PathBuf {
@@ -53,7 +67,7 @@ fn start_mpv(window: isize) -> kplayer_mpv::Result<Mpv> {
             ("input-default-bindings", "no"),
             ("input-vo-keyboard", "no"),
             ("input-cursor", "no"),
-            ("reset-on-next-file", "sub-delay,speed"),
+            ("reset-on-next-file", "sub-delay,audio-delay,speed,video-aspect-override,panscan,ab-loop-a,ab-loop-b"),
             // Keyboard media keys and the media panel of Windows.
             ("input-media-keys", "yes"),
             ("media-controls", "yes"),
@@ -90,11 +104,15 @@ struct Shown {
 }
 
 impl Shown {
-    fn update_menu(&mut self, chapters: &[menus::Chapter], mpv: &Mpv, controls: &ControlsWindow) {
+    fn update_menu(&mut self, chapters: &[menus::Chapter], mpv: &Mpv, controls: &ControlsWindow, control: &Control) {
         let player = Player::get(controls);
         let menu = player.get_menu();
-        let rows = menus::rows(menu, mpv, chapters);
+        let rows = match menu {
+            MenuKind::More | MenuKind::Context => menus::actions(&control.now(mpv, &player)),
+            _ => menus::rows(menu, mpv, chapters),
+        };
         if menu != self.menu || rows != self.rows {
+            player.set_menu_at(rows.iter().position(|r| r.checked).filter(|_| menu == MenuKind::Chapters).unwrap_or(0) as i32);
             player.set_menu_rows(ModelRc::new(VecModel::from(rows.clone())));
             player.set_rows_for(menu);
             (self.menu, self.rows) = (menu, rows);
@@ -114,13 +132,9 @@ fn mark_chapters(chapters: &[menus::Chapter], mpv: &Mpv, controls: &ControlsWind
     player.set_marks(ModelRc::new(VecModel::from(marks)));
 }
 
-fn track_label(mpv: &Mpv, kind: &str) -> String {
-    match mpv.get_string(kind).as_deref() {
-        None | Some("no") => "όχι".into(),
-        Some(id) => mpv
-            .get_string(&format!("current-tracks/{kind_name}/lang", kind_name = if kind == "aid" { "audio" } else { "sub" }))
-            .unwrap_or_else(|| id.to_string()),
-    }
+/// For the buttons: the language that is on.
+fn track_label(mpv: &Mpv, audio: bool) -> String {
+    menus::selected(mpv, audio).map_or_else(|| "Χωρίς".into(), |t| names::short(&t))
 }
 
 /// Both windows have their own copy of the `Player` global, so updates go to each.
@@ -129,11 +143,12 @@ fn for_each_player(video: &VideoWindow, controls: &ControlsWindow, f: impl Fn(Pl
     f(Player::get(controls));
 }
 
-fn refresh(app: &mut App, shown: &mut Shown, mpv: &Mpv, video: &VideoWindow, controls: &ControlsWindow) {
+fn refresh(app: &mut App, shown: &mut Shown, mpv: &Mpv, video: &VideoWindow, controls: &ControlsWindow, control: &Control) {
     for event in mpv.poll_events() {
         let message = match event {
             Event::FileLoaded => {
                 app.file_loaded(mpv);
+                control.file_loaded();
                 mark_chapters(&app.chapters, mpv, controls);
                 String::new()
             }
@@ -145,6 +160,10 @@ fn refresh(app: &mut App, shown: &mut Shown, mpv: &Mpv, video: &VideoWindow, con
                 if words == ["kplayer", "next"] {
                     app.handle(Msg::PlayNext, Some(mpv));
                 }
+                continue;
+            }
+            Event::Reply(number, result) => {
+                control.reply(number, &result);
                 continue;
             }
             Event::Error(line) => {
@@ -167,7 +186,11 @@ fn refresh(app: &mut App, shown: &mut Shown, mpv: &Mpv, video: &VideoWindow, con
     let delay = mpv.get_f64("sub-delay").unwrap_or(0.0);
     let speed = menus::speed_text(mpv.get_f64("speed").unwrap_or(1.0));
     let scale = mpv.get_f64("sub-scale").unwrap_or(1.0);
-    let (audio, sub) = (track_label(mpv, "aid"), track_label(mpv, "sid"));
+    let (audio, sub) = (track_label(mpv, true), track_label(mpv, false));
+    let sub_on = mpv.get_string("sid").is_some_and(|id| id != "no");
+    let buffered = mpv.get_f64("demuxer-cache-time").unwrap_or(0.0);
+    let (time, left) = osd::times(position, duration);
+    let fullscreen = video.window().is_fullscreen();
     for_each_player(video, controls, |p| {
         p.set_position(position as f32);
         p.set_duration(duration as f32);
@@ -176,8 +199,12 @@ fn refresh(app: &mut App, shown: &mut Shown, mpv: &Mpv, video: &VideoWindow, con
         p.set_volume(volume as f32);
         p.set_muted(muted);
         p.set_title(title.as_str().into());
-        p.set_time_text(format!("{} / {}", clock(position), clock(duration)).into());
-        p.set_sub_delay_text(format!("{delay:+.1}s").into());
+        p.set_buffered(buffered as f32);
+        p.set_time_text(time.as_str().into());
+        p.set_left_text(left.as_str().into());
+        p.set_fullscreen(fullscreen);
+        p.set_sub_on(sub_on);
+        p.set_sub_delay_text(osd::delay_text(delay).into());
         p.set_speed_text(speed.as_str().into());
         p.set_sub_scale_text(format!("{:.0}%", scale * 100.0).into());
         p.set_audio_text(audio.as_str().into());
@@ -188,16 +215,18 @@ fn refresh(app: &mut App, shown: &mut Shown, mpv: &Mpv, video: &VideoWindow, con
         player.set_menu(MenuKind::None);
         player.set_hover_at(-1.0);
         player.set_ask(Ask::None);
+        player.set_panel(Panel::None);
     }
-    shown.update_menu(&app.chapters, mpv, controls);
     let player = Player::get(controls);
+    control.refresh(mpv, &player);
+    shown.update_menu(&app.chapters, mpv, controls, control);
     player.set_next_title(app.next_title().into());
     player.set_countdown(app.countdown());
     player.set_translation_status(app.translation_status().into());
 }
 
-/// Height of the control bar in player.slint, plus a small gap.
-const BAR_HEIGHT: f32 = 120.0;
+/// Height of the seek bar and the buttons in player.slint, plus a small gap.
+const BAR_HEIGHT: f32 = 90.0;
 
 /// `sub-pos` (percent from the top) that keeps subtitles clear of the control bar.
 fn subtitle_position(bar_visible: bool, window_height: f32) -> u32 {
@@ -231,6 +260,11 @@ fn connect_library(library: Library, tx: &Sender<Msg>) {
         on_sign_out_plex() => Msg::SignOutPlex;
         on_web_step(forward) => Msg::WebStep { forward };
         on_go(id) => Msg::Go(id.into());
+        on_pin(pin, again) => Msg::Pin(pin.into(), again.into());
+        on_leave_pin() => Msg::LeavePin;
+        on_cancel() => Msg::LeaveSignIn;
+        on_toggle_hidden(id) => Msg::ToggleHidden(id.into());
+        on_toggle_site(id) => Msg::ToggleSite(id.into());
         on_begin_sign_in() => Msg::BeginSignIn;
         on_back() => Msg::Back;
         on_refresh() => Msg::Refresh;
@@ -244,9 +278,32 @@ fn connect_library(library: Library, tx: &Sender<Msg>) {
         on_close_download() => Msg::CloseDownload;
         on_show_download() => Msg::ShowDownload;
         on_play_download() => Msg::PlayDownload;
+        on_usual_download_folder() => Msg::DownloadFolder(String::new());
+        on_arrange(sort, genre, unwatched) => Msg::Arrange { sort, genre, unwatched };
+        on_filter_channels(text) => Msg::FilterChannels(text.into());
+        on_toggle_star(id) => Msg::ToggleStar(id.into());
+        on_keep_key(id, key) => Msg::KeepKey(id.into(), key.into());
+        on_key_page(id) => Msg::KeyPage(id.into());
+        on_keep_model(name) => Msg::KeepModel(name.into());
+        on_add_list(list) => Msg::AddList(list.into());
+        on_open_folder(path) => Msg::OpenFolder { path: path.into(), add: false };
+        on_pin_folder() => Msg::PinFolder;
+        on_remove_list(n) => Msg::RemoveList(n as usize);
     }
     let t = tx.clone();
     library.on_open_file(move || pick_file(&t));
+    let t = tx.clone();
+    library.on_pick_list(move || {
+        if let Some(path) = rfd::FileDialog::new().add_filter("Λίστες καναλιών", &["m3u", "m3u8"]).pick_file() {
+            let _ = t.send(Msg::AddList(path.to_string_lossy().into_owned()));
+        }
+    });
+    let t = tx.clone();
+    library.on_pick_folder(move || {
+        if let Some(path) = rfd::FileDialog::new().pick_folder() {
+            let _ = t.send(Msg::OpenFolder { path: path.to_string_lossy().into_owned(), add: true });
+        }
+    });
     let t = tx.clone();
     library.on_pick_download_folder(move |now| {
         if let Some(path) = rfd::FileDialog::new().set_directory(now.as_str()).pick_folder() {
@@ -255,106 +312,61 @@ fn connect_library(library: Library, tx: &Sender<Msg>) {
     });
 }
 
-fn connect(player: Player, tx: &Sender<Msg>, mpv: &Shared, video: &slint::Weak<VideoWindow>) {
-    // Failed commands (e.g. seeking with no file) are harmless; log them for development.
-    let run = {
-        let mpv = mpv.clone();
-        move |args: &[&str]| {
-            #[cfg(debug_assertions)]
-            eprintln!("command: {args:?}");
-            if let Some(Err(e)) = mpv.borrow().as_ref().map(|m| m.command(args)) {
-                eprintln!("mpv: {e}");
-            }
-        }
-    };
+fn pick_subtitles(tx: &Sender<Msg>) {
+    let dialog = rfd::FileDialog::new().add_filter("Υπότιτλοι", &menus::SUBTITLE_FILES);
+    if let Some(path) = dialog.pick_file() {
+        let _ = tx.send(Msg::Subs(subsearch::Event::File(path.to_string_lossy().into_owned())));
+    }
+}
+
+/// `outside`: the player of the video window, which only has the keys.
+fn connect(player: Player, tx: &Sender<Msg>, control: &Rc<Control>, outside: bool) {
+    macro_rules! forward {
+        ($($on:ident($($arg:ident),*) => $msg:expr;)*) => {$({
+            let tx = tx.clone();
+            player.$on(move |$($arg),*| { let _ = tx.send($msg); });
+        })*};
+    }
+    forward! {
+        on_stop() => Msg::Stop;
+        on_play_next() => Msg::PlayNext;
+        on_hover(place) => Msg::Hover(place.into());
+        on_save_key(key, model) => Msg::SaveKey(key.into(), model.into());
+        on_open_settings() => Msg::GeminiSettings;
+        on_forget_key() => Msg::ForgetKey;
+        on_fetch_model() => Msg::FetchModel;
+        on_stop_translating() => Msg::StopTranslating;
+        on_step_channel(forward) => Msg::StepChannel(forward);
+        on_search_subs(title) => Msg::Subs(subsearch::Event::Search(title.into()));
+        on_choose_subs(at) => Msg::Subs(subsearch::Event::Choose(at as usize));
+        on_translate(local) => Msg::Translate { local };
+    }
+    macro_rules! control {
+        ($($on:ident($($arg:ident),*) => $method:ident($($value:expr),*);)*) => {$({
+            let control = control.clone();
+            player.$on(move |$($arg),*| control.$method($($value),*));
+        })*};
+    }
+    control! {
+        on_key(text, ctrl, shift, held) => key(&text, ctrl, shift, held, outside);
+        on_act(id) => act(&id);
+        on_click_video(double) => click_video(double);
+        on_wheel(delta, volume) => wheel(delta, volume);
+        on_scrub(place, done) => scrub(place.into(), done);
+        on_set_volume(volume) => set_volume(volume.into());
+        on_picked(menu, id) => picked(menu, &id);
+        on_shift_subs(step) => shift_subs(step.into());
+        on_shift_audio(step) => shift_audio(step.into());
+        on_scale_subs(step) => scale_subs(step.into());
+        on_move_subs(up) => move_subs(up);
+        on_choose_translator(local) => choose_translator(local);
+        on_show_left_changed() => note_show_left();
+        on_go_to_time(text) => go_to_time(&text);
+    }
     let t = tx.clone();
     player.on_open(move || pick_file(&t));
     let t = tx.clone();
-    player.on_stop(move || {
-        let _ = t.send(Msg::Stop);
-    });
-    let r = run.clone();
-    player.on_toggle_pause(move || r(&["cycle", "pause"]));
-    let r = run.clone();
-    player.on_seek_to(move |s| r(&["seek", &s.to_string(), "absolute"]));
-    let r = run.clone();
-    player.on_seek_by(move |s| r(&["seek", &s.to_string(), "relative"]));
-    let r = run.clone();
-    player.on_set_volume(move |v| {
-        r(&["set", "volume", &v.to_string()]);
-        r(&["set", "mute", "no"]);
-    });
-    let r = run.clone();
-    player.on_toggle_mute(move || r(&["cycle", "mute"]));
-    let r = run.clone();
-    player.on_pick(move |menu, id| {
-        if let Some(property) = menus::property(menu) {
-            r(&["set", property, &id]);
-        }
-    });
-    let (r, m) = (run.clone(), mpv.clone());
-    player.on_step_speed(move |faster| {
-        let now = m.borrow().as_ref().and_then(|m| m.get_f64("speed")).unwrap_or(1.0);
-        r(&["set", "speed", &menus::next_speed(now, faster).to_string()]);
-    });
-    let (r, m) = (run.clone(), mpv.clone());
-    player.on_step_chapter(move |forward| {
-        if !forward {
-            r(&["add", "chapter", "-1"]);
-        } else if m.borrow().as_ref().is_some_and(menus::has_next_chapter) {
-            r(&["add", "chapter", "1"]);
-        }
-    });
-    let t = tx.clone();
-    player.on_scale_subs(move |s| {
-        let _ = t.send(Msg::ScaleSubs(s.into()));
-    });
-    let t = tx.clone();
-    player.on_play_next(move || {
-        let _ = t.send(Msg::PlayNext);
-    });
-    let t = tx.clone();
-    player.on_hover(move |place| {
-        let _ = t.send(Msg::Hover(place.into()));
-    });
-    let t = tx.clone();
-    player.on_translate(move |local| {
-        let _ = t.send(Msg::Translate { local });
-    });
-    let t = tx.clone();
-    player.on_save_key(move |key, model| {
-        let _ = t.send(Msg::SaveKey(key.into(), model.into()));
-    });
-    let t = tx.clone();
-    player.on_open_settings(move || {
-        let _ = t.send(Msg::GeminiSettings);
-    });
-    let t = tx.clone();
-    player.on_forget_key(move || {
-        let _ = t.send(Msg::ForgetKey);
-    });
-    let t = tx.clone();
-    player.on_fetch_model(move || {
-        let _ = t.send(Msg::FetchModel);
-    });
-    let t = tx.clone();
-    player.on_stop_translating(move || {
-        let _ = t.send(Msg::StopTranslating);
-    });
-    player.on_shift_subs(move |s| run(&["add", "sub-delay", &s.to_string()]));
-    let v = video.clone();
-    player.on_toggle_fullscreen(move || {
-        if let Some(v) = v.upgrade() {
-            v.window().set_fullscreen(!v.window().is_fullscreen());
-        }
-    });
-    let (v, t) = (video.clone(), tx.clone());
-    player.on_escape(move || match v.upgrade() {
-        Some(v) if v.window().is_fullscreen() => v.window().set_fullscreen(false),
-        _ => {
-            let _ = t.send(Msg::Stop);
-        }
-    });
+    player.on_pick_subs_file(move || pick_subtitles(&t));
 }
 
 /// Collects files dropped on the window; Windows reports them one by one.
@@ -374,12 +386,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if instance::hand_over(&address, file.as_deref().unwrap_or("")) {
         return Ok(());
     }
+    register::register();
     let video = VideoWindow::new()?;
     let controls = ControlsWindow::new()?;
     let mpv: Shared = Rc::default();
     let (tx, messages) = channel();
     instance::listen(&address, tx.clone());
-    for_each_player(&video, &controls, |p| connect(p, &tx, &mpv, &video.as_weak()));
+    let control = Rc::new(Control::new(mpv.clone(), tx.clone(), &video, &controls));
+    connect(Player::get(&video), &tx, &control, true);
+    connect(Player::get(&controls), &tx, &control, false);
     connect_library(Library::get(&controls), &tx);
     let app = Rc::new(RefCell::new(App::new(&controls, tx.clone())));
 
@@ -413,6 +428,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = c.show();
             }
             link = overlay::Link::new(v.window(), c.window());
+            titlebar::darken(v.window());
             return;
         }
         let Some(link) = &mut link else { return };
@@ -448,13 +464,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             app.handle(msg, m.borrow().as_ref());
         }
         app.arrange_web(v.window(), &c);
+        control.tick();
+        // A list opens at once, not with the next refresh.
+        if Player::get(&c).get_menu() != shown.menu {
+            if let Some(player) = m.borrow().as_ref() {
+                shown.update_menu(&app.chapters, player, &c, &control);
+            }
+        }
         ticks = ticks.wrapping_add(1);
         if ticks % 6 == 0 {
             app.note_window(v.window(), link);
             if let Some(player) = m.borrow().as_ref() {
-                refresh(&mut app, &mut shown, player, &v, &c);
+                refresh(&mut app, &mut shown, player, &v, &c, &control);
                 let height = c.window().size().height as f32 / c.window().scale_factor();
-                let wanted = subtitle_position(c.get_visible_controls(), height);
+                let wanted = subtitle_position(c.get_visible_controls(), height).min(control.sub_place());
                 if wanted != sub_pos && player.set("sub-pos", &wanted.to_string()).is_ok() {
                     sub_pos = wanted;
                 }
@@ -477,7 +500,7 @@ mod tests {
     #[test]
     fn subtitles_move_above_the_bar() {
         assert_eq!(subtitle_position(false, 600.0), 100);
-        assert_eq!(subtitle_position(true, 600.0), 80);
-        assert_eq!(subtitle_position(true, 100.0), 100);
+        assert_eq!(subtitle_position(true, 600.0), 85);
+        assert_eq!(subtitle_position(true, 90.0), 100);
     }
 }

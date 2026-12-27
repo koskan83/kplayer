@@ -1,0 +1,187 @@
+import { ScrollView } from "std-widgets.slint";
+import { Library, Link } from "library-model.slint";
+import { Action, Choice, Field, Line } from "library-parts.slint";
+
+// A part of the page, with its title.
+component Group inherits Rectangle {
+    in property <string> title;
+    border-radius: 12px;
+    background: #161a22;
+    height: content.preferred-height;
+    content := VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+        Text { text: root.title; color: white; font-size: 17px; font-weight: 600; }
+        @children
+    }
+}
+
+component Name inherits Text {
+    color: white; font-size: 14px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 40px;
+}
+
+component Rule inherits Rectangle { height: 1px; background: #ffffff14; }
+
+// A button that asks again before it does anything.
+component Careful inherits HorizontalLayout {
+    in property <string> text;
+    // For those who only hear it.
+    in property <string> what;
+    in property <string> question;
+    in property <string> yes;
+    callback confirmed();
+    property <bool> asking;
+    spacing: 8px;
+    if !root.asking: Action { text: root.text; accessible-label: root.text + ": " + root.what; clicked => { root.asking = true; } }
+    if root.asking: Text { text: root.question; color: #ffd08a; font-size: 14px; vertical-alignment: center; }
+    if root.asking: Action { danger: true; text: root.yes; clicked => { root.asking = false; root.confirmed(); } }
+    if root.asking: Action { text: "Άκυρο"; clicked => { root.asking = false; } }
+}
+
+// A key that is kept but never shown.
+component KeyLine inherits VerticalLayout {
+    in property <string> id;
+    in property <string> title;
+    in property <string> about;
+    in property <bool> has;
+    property <bool> changing;
+    spacing: 8px;
+    function save() {
+        if (key.text != "") {
+            Library.keep-key(root.id, key.text);
+            key.text = "";
+            root.changing = false;
+        }
+    }
+    HorizontalLayout {
+        height: 36px;
+        spacing: 8px;
+        Name { text: root.title; }
+        if root.has: Text { text: "✓ Υπάρχει κλειδί"; color: #7ee08e; font-size: 14px; vertical-alignment: center; }
+        if root.has && !root.changing: Action { text: "Αλλαγή"; accessible-label: "Αλλαγή κλειδιού: " + root.title; clicked => { root.changing = true; } }
+        if root.has && !root.changing: Careful { text: "Διαγραφή"; what: root.title; question: "Σίγουρα;"; yes: "Ναι, διαγραφή"; confirmed => { Library.keep-key(root.id, ""); } }
+        if !root.has: Action { text: "Πάρε κλειδί"; accessible-label: "Σελίδα για κλειδί: " + root.title; clicked => { Library.key-page(root.id); } }
+    }
+    Line { text: root.about; color: #ffffff90; font-size: 13px; }
+    // Kept in place, so that what is typed can be read from outside it.
+    HorizontalLayout {
+        spacing: 8px;
+        visible: !root.has || root.changing;
+        height: self.visible ? 36px : 0px;
+        key := Field { enabled: !root.has || root.changing; input-type: password; placeholder-text: "Επικόλλησε εδώ το κλειδί"; accessible-label: "Κλειδί: " + root.title; accepted => { root.save(); } }
+        if !root.has || root.changing: Action { primary: true; text: "Αποθήκευση"; clicked => { root.save(); } }
+        if root.has && root.changing: Action { text: "Άκυρο"; clicked => { key.text = ""; root.changing = false; } }
+    }
+}
+
+export component SettingsView inherits ScrollView {
+    content-width: self.visible-width;
+    content-height: page.preferred-height;
+    // Keeps what the keyboard has reached on screen.
+    property <length> reached: Library.reached;
+    changed reached => {
+        let top = root.absolute-position.y;
+        if (root.reached < top + 60px) { self.go(self.content-y + top + 60px - root.reached); }
+        else if (root.reached > top + self.visible-height - 60px) { self.go(self.content-y + top + self.visible-height - 60px - root.reached); }
+    }
+    function go(y: length) { self.content-y = Math.min(0px, Math.max(y, self.visible-height - self.content-height)); }
+    public function step(by: length) { self.go(self.content-y + by); }
+
+    page := VerticalLayout {
+        padding: 24px;
+        padding-top: 8px;
+        alignment: start;
+        spacing: 16px;
+        if Library.settings-problem != "": Rectangle {
+            height: 44px; border-radius: 8px; background: #5a2626;
+            Text { x: 16px; width: parent.width - 32px; text: Library.settings-problem; color: white; font-size: 14px; overflow: elide; }
+        }
+        Group {
+            title: "Λογαριασμοί";
+            HorizontalLayout {
+                height: 36px;
+                spacing: 8px;
+                Name { text: Library.user-name != "" && Library.server-url != "" ? "Jellyfin · " + Library.user-name + " · " + Library.server-url : "Jellyfin"; }
+                if Library.user-name != "": Careful { text: "Αποσύνδεση"; what: "Jellyfin"; question: "Σίγουρα;"; yes: "Ναι, αποσύνδεση"; confirmed => { Library.sign-out(); } }
+                if Library.user-name == "": Action { primary: true; text: "Σύνδεση"; accessible-label: "Σύνδεση Jellyfin"; clicked => { Library.begin-sign-in(); } }
+            }
+            Rule { }
+            HorizontalLayout {
+                height: 36px;
+                spacing: 8px;
+                Name { text: Library.plex ? "Plex · " + Library.plex-name : "Plex"; }
+                if Library.plex: Careful { text: "Αποσύνδεση"; what: "Plex"; question: "Σίγουρα;"; yes: "Ναι, αποσύνδεση"; confirmed => { Library.sign-out-plex(); } }
+                if !Library.plex: Action { primary: true; text: "Σύνδεση"; accessible-label: "Σύνδεση Plex"; clicked => { Library.begin-plex(); } }
+            }
+        }
+        Group {
+            title: "Υπηρεσίες που φαίνονται";
+            Line { text: "Άφησε αναμμένες όσες χρησιμοποιείς. Οι υπόλοιπες φεύγουν από την μπάρα, την αρχική και την αναζήτηση παντού."; }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                for site in Library.all-services: Choice { text: site.title; chosen: !site.hidden; clicked => { Library.toggle-site(site.id); } }
+            }
+        }
+        Group {
+            title: "Μετάφραση με Gemini";
+            KeyLine { id: "gemini"; title: "Κλειδί Gemini"; has: Library.has-gemini; about: "Το κείμενο των υποτίτλων που μεταφράζεις στέλνεται στην Google. Δωρεάν κλειδί δίνει το aistudio.google.com/apikey."; }
+            Rule { }
+            HorizontalLayout {
+                spacing: 8px;
+                Name { text: "Μοντέλο"; }
+                model := Field { width: 260px; horizontal-stretch: 0; text: Library.gemini-model; accessible-label: "Μοντέλο Gemini"; accepted => { Library.keep-model(self.text); } }
+                Action { text: "Αποθήκευση"; accessible-label: "Αποθήκευση μοντέλου"; clicked => { Library.keep-model(model.text); } }
+            }
+        }
+        Group {
+            title: "Αναζήτηση υποτίτλων";
+            Line { text: "Η αναζήτηση δουλεύει και χωρίς κλειδί. Με δικό σου κλειδί, που είναι δωρεάν, ψάχνει και σε αυτά τα site."; }
+            KeyLine { id: "opensubtitles"; title: "OpenSubtitles.com"; has: Library.has-opensubtitles; about: "Φτιάξε λογαριασμό και μετά κλειδί στο opensubtitles.com/consumers."; }
+            Rule { }
+            KeyLine { id: "subdl"; title: "SubDL"; has: Library.has-subdl; about: "Φτιάξε λογαριασμό· το κλειδί είναι στο subdl.com/panel/api."; }
+        }
+        Group {
+            title: "Λίστες καναλιών";
+            Line { text: "Η «Τηλεόραση» έχει ήδη τα ελεύθερα κανάλια Ελλάδας και Κύπρου και πολλά ξένα. Εδώ προσθέτεις δικές σου λίστες m3u ή m3u8."; }
+            for list[i] in Library.tv-lists: HorizontalLayout {
+                height: 36px;
+                spacing: 8px;
+                Name { text: list; }
+                Action { text: "Αφαίρεση"; accessible-label: "Αφαίρεση λίστας: " + list; clicked => { Library.remove-list(i); } }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                address := Field { placeholder-text: "Διεύθυνση, π.χ. https://…/lista.m3u"; accessible-label: "Διεύθυνση λίστας"; accepted => { Library.add-list(self.text); self.text = ""; } }
+                Action { text: "Προσθήκη"; accessible-label: "Προσθήκη λίστας"; clicked => { Library.add-list(address.text); address.text = ""; } }
+                Action { text: "Από αρχείο"; accessible-label: "Προσθήκη λίστας από αρχείο"; clicked => { Library.pick-list(); } }
+            }
+        }
+        Group {
+            title: "Φάκελος λήψεων";
+            HorizontalLayout {
+                height: 36px;
+                spacing: 8px;
+                Name { text: Library.download-folder; }
+                Action { text: "Αλλαγή"; accessible-label: "Αλλαγή φακέλου λήψεων"; clicked => { Library.pick-download-folder(Library.download-folder); } }
+                Action { text: "Ο συνηθισμένος"; accessible-label: "Ο συνηθισμένος φάκελος λήψεων"; clicked => { Library.usual-download-folder(); } }
+            }
+        }
+        Group {
+            title: "Κρυμμένες βιβλιοθήκες";
+            if Library.hidden-count == 0: Line { text: "Δεν έχεις κρύψει καμία. Για να κρύψεις μία, πάτα το μάτι δίπλα στο όνομά της στην αριστερή μπάρα."; }
+            if Library.hidden-count > 0: HorizontalLayout {
+                height: 36px;
+                spacing: 8px;
+                Name { text: Library.hidden-count == 1 ? "1 κρυμμένη" : Library.hidden-count + " κρυμμένες"; }
+                Action { text: Library.unlocked ? "Κλείδωμα" : "Άνοιγμα με PIN"; clicked => { Library.go("hidden"); } }
+            }
+            for link in Library.hidden-links: HorizontalLayout {
+                height: 36px;
+                spacing: 8px;
+                Name { text: link.title; }
+                Action { text: "Να φαίνεται"; accessible-label: "Να φαίνεται: " + link.title; clicked => { Library.toggle-hidden(link.id); } }
+            }
+        }
+    }
+}

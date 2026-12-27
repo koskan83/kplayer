@@ -1,13 +1,19 @@
 //! What is remembered between runs. The access token lives in Windows Credential Manager,
 //! everything else in a small JSON file.
 
+use crate::shelf::Shelf;
+use crate::web::Site;
 use kplayer_jellyfin::Session;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, RandomState};
 use std::path::PathBuf;
 
-const SERVICE: &str = "kplayer";
+/// Trying the program out with a folder of its own must not touch the real keys.
+fn service() -> &'static str {
+    if std::env::var_os("KPLAYER_CONFIG_DIR").is_some() { "kplayer-test" } else { "kplayer" }
+}
 /// Small, cheap and free of charge within limits. Can be changed next to the key.
 const GEMINI_MODEL: &str = "gemini-3.1-flash-lite";
 
@@ -29,6 +35,26 @@ pub struct Settings {
     pub maximized: bool,
     /// Where videos are saved; empty for the usual folder of Windows.
     pub downloads: String,
+    /// Whether the user is signed in to a site, for those where it is known.
+    pub sites: BTreeMap<String, bool>,
+    /// Sites that the user does not need, by id; the others are shown.
+    pub sites_off: BTreeSet<String>,
+    /// The order and the filters of each library, by its id.
+    pub shelves: BTreeMap<String, Shelf>,
+    /// Lists of channels that the user has added: addresses or files.
+    pub tv_lists: Vec<String>,
+    /// Folders of this computer or its network that are in the bar.
+    pub folders: Vec<String>,
+    /// Channels by id, in the order they were chosen.
+    pub tv_favourites: Vec<String>,
+    /// Last watched first.
+    pub tv_last: Vec<String>,
+    /// Libraries that are left out of the bar and of the home page.
+    pub hidden: BTreeSet<String>,
+    /// What opens them, from pin.rs; empty until the user chooses a number.
+    pub pin: String,
+    /// Wrong ones since the last right one.
+    pub pin_tries: u32,
 }
 
 /// Where the window is when it does not fill the screen, in pixels.
@@ -79,8 +105,31 @@ pub fn address(variable: &str, normal: &str) -> String {
     other.unwrap_or_else(|| normal.into())
 }
 
+/// Lists of channels, kept for a while.
+pub fn tv_dir() -> PathBuf {
+    data_dir().join("tv")
+}
+
+/// Keeps the key of a site with subtitles; an empty one is forgotten.
+pub fn save_subtitle_key(site: &str, key: &str) -> keyring::Result<()> {
+    let entry = keyring::Entry::new(service(), &format!("{site}-key"))?;
+    match key {
+        "" => match entry.delete_credential() {
+            Err(keyring::Error::NoEntry) => Ok(()),
+            other => other,
+        },
+        key => entry.set_password(key),
+    }
+}
+
+/// Keys for the sites with subtitles, each in the Windows Credential Manager.
+pub fn subtitle_keys() -> kplayer_subs::Keys {
+    let get = |name| keyring::Entry::new(service(), name).and_then(|e| e.get_password()).unwrap_or_default();
+    kplayer_subs::Keys { opensubtitles: get("opensubtitles-key"), subdl: get("subdl-key") }
+}
+
 fn gemini_entry() -> keyring::Result<keyring::Entry> {
-    keyring::Entry::new(SERVICE, "gemini-key")
+    keyring::Entry::new(service(), "gemini-key")
 }
 
 pub fn gemini_key() -> Option<String> {
@@ -126,7 +175,22 @@ impl Settings {
             window: Place::deserialize(&v["window"]).ok().filter(|p| p.width > 0 && p.height > 0),
             maximized: v["maximized"].as_bool().unwrap_or(false),
             downloads: get("downloads"),
+            sites: BTreeMap::deserialize(&v["sites"]).unwrap_or_default(),
+            sites_off: BTreeSet::deserialize(&v["sites_off"]).unwrap_or_default(),
+            shelves: BTreeMap::deserialize(&v["shelves"]).unwrap_or_default(),
+            tv_lists: Vec::deserialize(&v["tv_lists"]).unwrap_or_default(),
+            folders: Vec::deserialize(&v["folders"]).unwrap_or_default(),
+            tv_favourites: Vec::deserialize(&v["tv_favourites"]).unwrap_or_default(),
+            tv_last: Vec::deserialize(&v["tv_last"]).unwrap_or_default(),
+            hidden: BTreeSet::deserialize(&v["hidden"]).unwrap_or_default(),
+            pin: get("pin"),
+            pin_tries: v["pin_tries"].as_u64().map_or(0, |n| n.min(1000) as u32),
         }
+    }
+
+    /// Those that the user wants to see.
+    pub fn shown_sites(&self) -> Vec<Site> {
+        Site::ALL.into_iter().filter(|s| !self.sites_off.contains(s.id())).collect()
     }
 
     pub fn load() -> Self {
@@ -146,7 +210,9 @@ impl Settings {
             "plex_id": self.plex_id, "plex_name": self.plex_name,
             "sub_scale": self.sub_scale, "gemini_model": self.gemini_model,
             "volume": self.volume, "window": self.window, "maximized": self.maximized,
-            "downloads": self.downloads,
+            "downloads": self.downloads, "sites": self.sites, "sites_off": self.sites_off, "hidden": self.hidden,
+            "shelves": self.shelves, "folders": self.folders, "tv_lists": self.tv_lists, "tv_favourites": self.tv_favourites, "tv_last": self.tv_last,
+            "pin": self.pin, "pin_tries": self.pin_tries,
         });
         let result = file().ok_or_else(|| std::io::Error::other("no APPDATA")).and_then(|f| {
             std::fs::create_dir_all(f.parent().unwrap())?;
@@ -158,7 +224,7 @@ impl Settings {
     }
 
     fn token_entry(&self) -> keyring::Result<keyring::Entry> {
-        keyring::Entry::new(SERVICE, &format!("{} {}", self.user_id, self.server))
+        keyring::Entry::new(service(), &format!("{} {}", self.user_id, self.server))
     }
 
     pub fn session(&self) -> Option<Session> {
@@ -180,7 +246,7 @@ impl Settings {
     }
 
     fn plex_entry(&self) -> keyring::Result<keyring::Entry> {
-        keyring::Entry::new(SERVICE, &format!("plex {}", self.plex_id))
+        keyring::Entry::new(service(), &format!("plex {}", self.plex_id))
     }
 
     pub fn plex_session(&self) -> Option<Session> {
@@ -228,6 +294,19 @@ mod tests {
     fn damaged_file_gives_defaults() {
         assert_eq!(Settings::parse("{oops"), Settings::default());
         assert_eq!(Settings::parse(r#"{"server":"http://nas"}"#).server, "http://nas");
+        assert!(Settings::parse(r#"{"hidden":["v1","v2"]}"#).hidden.contains("v2"));
+        assert!(Settings::parse(r#"{"hidden":7}"#).hidden.is_empty());
+        assert_eq!(Settings::parse(r#"{"tv_last":["a","b"]}"#).tv_last, ["a", "b"]);
+        assert!(Settings::parse(r#"{"tv_lists":7,"shelves":[1]}"#).tv_lists.is_empty());
+        assert_eq!(Settings::parse(r#"{"pin":"a:b","pin_tries":7}"#).pin_tries, 7);
+    }
+
+    #[test]
+    fn shows_every_site_until_told_otherwise() {
+        assert_eq!(Settings::parse("{}").shown_sites(), Site::ALL);
+        assert_eq!(Settings::parse(r#"{"sites_off":7}"#).shown_sites(), Site::ALL);
+        let some = Settings::parse(r#"{"sites_off":["disney","stremio","gone"]}"#).shown_sites();
+        assert_eq!(some, [Site::Youtube, Site::Netflix, Site::Prime, Site::Ertflix]);
     }
 
     #[test]

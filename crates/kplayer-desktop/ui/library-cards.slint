@@ -1,0 +1,349 @@
+import { Library, Card, CardRow, RowKind, HeaderKind, Icons, LinkIcon } from "library-model.slint";
+import { Action, Choice, Picture, Ring, Step } from "library-parts.slint";
+
+// Sizes of the cards. The columns are counted in app.rs, for the same margins and gaps.
+export global Sizes {
+    out property <length> margin: 24px;
+    out property <length> gap: 16px;
+    // Room for the ring around a card that has the keyboard.
+    out property <length> rim: 5px;
+    out property <length> heading: 44px;
+
+    pure function shared(room: length, columns: int) -> length {
+        return (room - 2 * root.margin - (columns - 1) * root.gap) / columns;
+    }
+
+    public pure function width(kind: RowKind, room: length) -> length {
+        return kind == RowKind.posters ? 160px
+            : kind == RowKind.wide ? 256px
+            : kind == RowKind.grid ? root.shared(room, Library.columns)
+            : kind == RowKind.channels || kind == RowKind.files ? root.shared(room, Library.channel-columns)
+            : room - 2 * root.margin;
+    }
+
+    public pure function picture(kind: RowKind, room: length) -> length {
+        return kind == RowKind.posters || kind == RowKind.grid ? root.width(kind, room) * 1.5
+            : kind == RowKind.episode ? 117px
+            : root.width(kind, room) * 9 / 16;
+    }
+
+    // Of a line of cards, without its title.
+    public pure function height(kind: RowKind, room: length) -> length {
+        return kind == RowKind.seasons ? 52px
+            : kind == RowKind.shortcuts ? 102px
+            : kind == RowKind.episode ? 135px
+            : root.picture(kind, room) + 58px;
+    }
+}
+
+component Tick inherits Rectangle {
+    width: 24px; height: 24px; border-radius: 12px; background: #2ea043;
+    Image { width: 16px; height: 16px; source: @image-url("icons/check.svg"); colorize: white; }
+}
+
+component Progress inherits Rectangle {
+    in property <float> share;
+    height: 5px; background: #000000a0;
+    Rectangle { x: 0; width: parent.width * root.share; background: #4da3ff; }
+}
+
+component CardView {
+    in property <Card> card;
+    in property <RowKind> kind;
+    in property <length> picture-height;
+    in property <bool> ring;
+    // On screen, or nearly.
+    in property <bool> near;
+    callback opened();
+    height: root.picture-height + 48px;
+    accessible-role: button;
+    accessible-label: card.title;
+    accessible-description: card.subtitle;
+    accessible-action-default => { root.opened(); }
+
+    // Pictures are fetched only for cards that come into existence, i.e. are scrolled to.
+    property <string> id: card.id;
+    function fetch() { if (root.near) { Library.need-image(root.id); } }
+    init => { root.fetch(); }
+    changed id => { root.fetch(); }
+    changed near => { root.fetch(); }
+
+    Picture {
+        y: 0;
+        height: root.picture-height;
+        source: card.image;
+        missing: card.missing;
+        icon: card.icon;
+        title: card.title;
+        if touch.has-hover: Rectangle { background: #ffffff20; }
+        if card.played: Tick { x: parent.width - 32px; y: 8px; }
+        if card.progress > 0: Progress { y: parent.height - self.height; share: card.progress; }
+    }
+    Text { x: 0; y: root.picture-height + 6px; width: 100%; text: card.title; color: white; font-size: 13px; overflow: elide; }
+    Text { x: 0; y: root.picture-height + 25px; width: 100%; text: card.subtitle; color: #ffffff90; font-size: 12px; overflow: elide; }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.opened(); } }
+    if root.ring: Ring { y: 0; height: root.picture-height; }
+}
+
+component ChannelView {
+    in property <Card> card;
+    in property <length> picture-height;
+    in property <bool> ring;
+    callback opened();
+    height: root.picture-height + 48px;
+    accessible-role: button;
+    accessible-label: card.title;
+    accessible-description: card.note;
+    accessible-action-default => { root.opened(); }
+    property <string> id: card.id;
+    init => { Library.need-image(root.id); }
+    changed id => { Library.need-image(root.id); }
+
+    face := Rectangle {
+        y: 0;
+        height: root.picture-height;
+        border-radius: 8px;
+        clip: true;
+        background: touch.has-hover ? #667288 : #566173;
+        // Without a logo the name takes its place.
+        if card.missing: Text {
+            x: 16px; width: parent.width - 32px; height: 100%;
+            text: card.title; color: #ffffffd0; font-size: 17px; font-weight: 700;
+            wrap: word-wrap; overflow: elide; horizontal-alignment: center; vertical-alignment: center;
+        }
+        if !card.missing: Image {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: parent.width - 56px; height: parent.height - 36px;
+            source: card.image; image-fit: contain;
+        }
+        if card.badge != "": Rectangle {
+            x: 8px; y: parent.height - self.height - 8px;
+            width: badge.preferred-width + 10px; height: 18px; border-radius: 4px; background: #000000a0;
+            badge := Text { text: card.badge; color: #ffffffd0; font-size: 11px; font-weight: 600; }
+        }
+    }
+    Text { x: 0; y: root.picture-height + 6px; width: 100%; text: card.title; color: white; font-size: 13px; overflow: elide; }
+    Text {
+        x: 0; y: root.picture-height + 25px; width: 100%; font-size: 12px; overflow: elide;
+        text: card.note != "" ? card.note : card.subtitle; color: card.note != "" ? #e8b45a : #ffffff90;
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.opened(); } }
+    Rectangle {
+        x: parent.width - 38px; y: 4px; width: 34px; height: 34px;
+        opacity: card.star || touch.has-hover || over.has-hover || root.ring ? 1 : 0;
+        accessible-role: button;
+        accessible-label: (card.star ? "Αφαίρεση από τα αγαπημένα: " : "Στα αγαπημένα: ") + card.title;
+        accessible-action-default => { Library.toggle-star(card.id); }
+        Image {
+            width: 20px; height: 20px;
+            source: card.star ? @image-url("icons/star-full.svg") : @image-url("icons/star.svg");
+            colorize: card.star ? #ffcf5a : over.has-hover ? white : #ffffffa0;
+        }
+        over := TouchArea { mouse-cursor: pointer; clicked => { Library.toggle-star(card.id); } }
+    }
+    if root.ring: Ring { y: 0; height: root.picture-height; }
+}
+
+// Leads from the home page to something else.
+component ShortcutView inherits Rectangle {
+    in property <Card> card;
+    in property <bool> ring;
+    callback opened();
+    height: 84px;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: touch.has-hover ? Icons.tint(card.icon).with-alpha(0.6) : #ffffff12;
+    background: touch.has-hover ? #262c38 : #1a1e27;
+    accessible-role: button;
+    accessible-label: card.title;
+    accessible-action-default => { root.opened(); }
+    Image { y: 17px; width: 26px; height: 26px; source: Icons.of(card.icon); colorize: Icons.tint(card.icon); }
+    Text { x: 2px; y: 51px; width: parent.width - 4px; text: card.title; color: #ffffffd0; font-size: root.width < 66px ? 10px : root.width < 84px ? 11px : 13px; font-weight: 600; horizontal-alignment: center; overflow: elide; }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.opened(); } }
+    if root.ring: Ring { radius: 12px; }
+}
+
+component EpisodeView inherits Rectangle {
+    in property <Card> card;
+    in property <length> picture-height;
+    in property <bool> ring;
+    callback opened();
+    height: root.picture-height + 12px;
+    border-radius: 10px;
+    background: touch.has-hover ? #ffffff10 : transparent;
+    accessible-role: button;
+    accessible-label: card.title;
+    accessible-description: card.subtitle;
+    accessible-action-default => { root.opened(); }
+    property <string> id: card.id;
+    init => { Library.need-image(root.id); }
+    changed id => { Library.need-image(root.id); }
+
+    HorizontalLayout {
+        padding: 6px;
+        spacing: 18px;
+        Picture {
+            width: root.picture-height * 16 / 9;
+            source: card.image;
+            missing: card.missing;
+            icon: card.icon;
+            if card.played: Tick { x: parent.width - 32px; y: 8px; }
+            if card.progress > 0: Progress { y: parent.height - self.height; share: card.progress; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+            Text { text: card.title; color: white; font-size: 15px; font-weight: 600; overflow: elide; }
+            Text { text: card.subtitle; color: #ffffff90; font-size: 13px; overflow: elide; }
+            if card.about != "": Text { text: card.about; color: #ffffffb0; font-size: 13px; wrap: word-wrap; overflow: elide; max-height: 54px; }
+        }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.opened(); } }
+    if root.ring: Ring { gap: 0px; radius: 10px; }
+}
+
+// One line of cards. It exists only while it is near the screen.
+export component RowView inherits VerticalLayout {
+    in property <CardRow> data;
+    // Its place in the page, and the width it has there.
+    in property <int> index;
+    in property <length> room;
+    in property <bool> has-keyboard;
+    callback opened(int);
+    property <bool> shortcuts: data.kind == RowKind.shortcuts;
+    property <length> gap: root.shortcuts ? 10px : Sizes.gap;
+    // All the shortcuts are always on screen.
+    property <length> card-width: root.shortcuts ? (root.room - 2 * Sizes.margin - (data.cards.length - 1) * root.gap) / Math.max(data.cards.length, 1)
+        : Sizes.width(data.kind, root.room);
+    property <length> picture-height: Sizes.picture(data.kind, root.room);
+    property <bool> overflows: cards.preferred-width > strip.width + 1px;
+    property <int> column: root.has-keyboard ? Library.at-column : -1;
+    changed column => { strip.show(root.column); }
+    init => { strip.show(root.column); }
+
+    if data.title != "": HorizontalLayout {
+        height: Sizes.heading;
+        padding-left: Sizes.margin;
+        padding-right: Sizes.margin;
+        spacing: 6px;
+        Text { text: data.title; color: white; font-size: 18px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        if root.overflows: VerticalLayout { alignment: center; Step { icon: @image-url("icons/left.svg"); text: "Προηγούμενα"; enabled: strip.content-x < 0px; clicked => { strip.move(0.8); } } }
+        if root.overflows: VerticalLayout { alignment: center; Step { icon: @image-url("icons/right.svg"); text: "Επόμενα"; enabled: strip.content-x > strip.width - strip.content-width; clicked => { strip.move(-0.8); } } }
+    }
+    strip := Flickable {
+        height: Sizes.height(data.kind, root.room);
+        content-width: Math.max(self.width, cards.preferred-width);
+        content-height: self.height;
+        interactive: false;
+        function to(x: length) { self.content-x = Math.clamp(x, self.width - self.content-width, 0px); }
+        function move(pages: float) { self.to(self.content-x + self.width * pages); }
+        // Seasons have widths of their own.
+        function show(n: int) {
+            if (n < 0 || !root.overflows) { return; }
+            let step = data.kind == RowKind.seasons ? cards.preferred-width / data.cards.length : root.card-width + Sizes.gap;
+            if (self.content-x + n * step < 0) { self.to(-n * step); }
+            else if (self.content-x + Sizes.margin + (n + 1) * step > self.width) { self.to(self.width - 2 * Sizes.margin - (n + 1) * step); }
+        }
+        animate content-x { duration: 200ms; easing: ease-out; }
+        cards := HorizontalLayout {
+            padding-top: Sizes.rim;
+            padding-left: Sizes.margin;
+            padding-right: Sizes.margin;
+            spacing: data.kind == RowKind.seasons ? 8px : root.gap;
+            alignment: start;
+            for card[i] in data.cards: VerticalLayout {
+                alignment: start;
+                property <bool> ring: root.column == i;
+                if data.kind == RowKind.seasons: Choice {
+                    text: card.title; chosen: card.played; ring: parent.ring; own-focus: false;
+                    clicked => { root.opened(i); }
+                }
+                if root.shortcuts: ShortcutView {
+                    width: root.card-width; card: card; ring: parent.ring;
+                    opened => { root.opened(i); }
+                }
+                if data.kind == RowKind.episode: EpisodeView {
+                    width: root.card-width; picture-height: root.picture-height; card: card; ring: parent.ring;
+                    opened => { root.opened(i); }
+                }
+                if data.kind == RowKind.channels: ChannelView {
+                    width: root.card-width; picture-height: root.picture-height; card: card; ring: parent.ring;
+                    opened => { root.opened(i); }
+                }
+                if data.kind == RowKind.posters || data.kind == RowKind.wide || data.kind == RowKind.grid || data.kind == RowKind.files: CardView {
+                    width: root.card-width; picture-height: root.picture-height; card: card; kind: data.kind; ring: parent.ring;
+                    near: strip.content-x + i * (root.card-width + Sizes.gap) < strip.width + 600px;
+                    opened => { root.opened(i); }
+                }
+            }
+        }
+    }
+}
+
+component HeaderButtons inherits HorizontalLayout {
+    in property <bool> has-keyboard;
+    property <int> column: root.has-keyboard ? Library.at-column : -1;
+    alignment: start;
+    spacing: 8px;
+    if Library.header.play-id != "": Action { primary: true; own-focus: false; ring: root.column == 0; text: Library.header.play-text; clicked => { Library.press-header(0); } }
+    if Library.header.can-restart: Action { own-focus: false; ring: root.column == 1; text: "Από την αρχή"; clicked => { Library.press-header(1); } }
+    if Library.header.more-id != "": Action {
+        own-focus: false; ring: root.column == Library.header-buttons() - 1; text: "Περισσότερα";
+        clicked => { Library.press-header(Library.header-buttons() - 1); }
+    }
+}
+
+// What the home page suggests first.
+export component HeroView inherits Rectangle {
+    in property <bool> has-keyboard;
+    // Leaves some of the next line to be seen.
+    in property <length> room;
+    height: Math.clamp(root.room - 130px, 270px, 400px);
+    clip: true;
+    if Library.header.missing: Rectangle { background: @linear-gradient(120deg, #1b2230 0%, #33415a 100%); }
+    // A little shorter than its shade, whose edge would otherwise let a bright picture through.
+    if !Library.header.missing: Image { y: 0; width: 100%; height: parent.height - 1px; source: Library.header.image; image-fit: cover; vertical-alignment: top; }
+    Rectangle { background: @linear-gradient(90deg, #0e1015f0 0%, #0e1015b0 40%, #0e101500 80%); }
+    Rectangle { background: @linear-gradient(180deg, #0e101500 45%, #0e1015 100%); }
+    VerticalLayout {
+        x: 0;
+        width: Math.min(root.width, 640px);
+        padding: 24px;
+        padding-bottom: 28px;
+        spacing: 10px;
+        alignment: end;
+        Text { text: Library.header.why; color: #8cc4ff; font-size: 14px; font-weight: 600; }
+        Text {
+            text: Library.header.title; color: white; font-size: root.height < 340px ? 28px : 38px; font-weight: 700;
+            wrap: word-wrap; overflow: elide; max-height: root.height < 340px ? 78px : 104px;
+        }
+        if Library.header.meta != "": Text { text: Library.header.meta; color: #ffffffc0; font-size: 14px; overflow: elide; }
+        if Library.header.overview != "" && root.height >= 340px: Text { text: Library.header.overview; color: #ffffffc0; font-size: 14px; wrap: word-wrap; overflow: elide; max-height: 60px; }
+        HeaderButtons { padding-top: 6px; has-keyboard: root.has-keyboard; }
+    }
+}
+
+export component HeaderView inherits HorizontalLayout {
+    in property <bool> has-keyboard;
+    in property <length> room;
+    property <length> poster: root.room < 700px ? 150px : 200px;
+    padding: 24px;
+    spacing: 24px;
+    VerticalLayout {
+        alignment: start;
+        Picture {
+            width: root.poster; height: self.width * 1.5;
+            source: Library.header.image; missing: Library.header.missing; icon: Library.header.icon; icon-size: 56px;
+        }
+    }
+    VerticalLayout {
+        alignment: start;
+        spacing: 12px;
+        horizontal-stretch: 1;
+        Text { text: Library.header.title; color: white; font-size: 28px; font-weight: 600; wrap: word-wrap; overflow: elide; max-height: 116px; }
+        if Library.header.meta != "": Text { text: Library.header.meta; color: #ffffffa0; font-size: 14px; overflow: elide; }
+        HeaderButtons { has-keyboard: root.has-keyboard; }
+        Text { text: Library.header.overview; color: #ffffffd0; font-size: 14px; wrap: word-wrap; }
+    }
+}

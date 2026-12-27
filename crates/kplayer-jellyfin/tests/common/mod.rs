@@ -148,7 +148,25 @@ fn item(s: &State, id: &str, name: &str, kind: &str, extra: Value) -> Value {
 }
 
 fn movie(s: &State, n: u32) -> Value {
-    item(s, &format!("m{n}"), &format!("Ταινία {n}"), "Movie", json!({}))
+    let name = match n {
+        9 => "Μια ταινία με έναν ιδιαίτερα μεγάλο τίτλο που δεν χωράει πουθενά ολόκληρος".into(),
+        _ => format!("Ταινία {n}"),
+    };
+    let genres = if n % 2 == 0 { json!(["Κωμωδία"]) } else { json!(["Δράμα", "Μυστηρίου"]) };
+    let mut v = item(
+        s,
+        &format!("m{n}"),
+        &name,
+        "Movie",
+        json!({ "ProductionYear": 1990 + n * 7 % 35, "CommunityRating": f64::from(n * 13 % 50) / 10.0 + 5.0, "Genres": genres,
+                "DateCreated": format!("2026-{:02}-{:02}T10:00:00.0000000Z", n * 5 % 12 + 1, n % 28 + 1) }),
+    );
+    v["UserData"]["Played"] = json!(n % 3 == 0);
+    // Some have no poster.
+    if n % 11 == 4 {
+        v["ImageTags"] = json!({});
+    }
+    v
 }
 
 fn episode(s: &State, season: u32, n: u32) -> Value {
@@ -186,14 +204,17 @@ fn respond(s: &mut State, method: &str, path: &str, query: &str, body: Value) ->
         ]),
         ("GET", "/UserItems/Resume") => {
             let started: Vec<_> = (1..=60)
+                .filter(|_| !query.contains("parentId=") || has("parentId=v1"))
                 .filter(|n| s.positions.get(&format!("m{n}")).is_some_and(|p| *p > 0))
                 .map(|n| movie(s, n))
                 .collect();
             list(started)
         }
+        ("GET", "/Shows/NextUp") if has("parentId=v1") => list(vec![]),
         ("GET", "/Shows/NextUp") => list(vec![episode(s, 1, 2)]),
         ("GET", "/Items/Latest") if has("parentId=v1") => Ok((1..=20).map(|n| movie(s, n)).collect()),
         ("GET", "/Items/Latest") => Ok(json!([item(s, "s1", "Η Σειρά", "Series", json!({}))])),
+        ("GET", "/Items") if query.contains("searchTerm=") && has("parentId=v2") => list(vec![]),
         ("GET", "/Items") if query.contains("searchTerm=") => list(vec![movie(s, 7)]),
         ("GET", "/Items") if has("parentId=v1") && has("includeItemTypes=Movie") => {
             list((1..=60).map(|n| movie(s, n)).collect())

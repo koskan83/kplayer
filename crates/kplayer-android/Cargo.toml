@@ -1,0 +1,21 @@
+[package]
+name = "kplayer-android"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+kplayer-jellyfin = { version = "0.1.0", path = "../kplayer-jellyfin" }
+kplayer-plex = { version = "0.1.0", path = "../kplayer-plex" }
+kplayer-subs = { version = "0.1.0", path = "../kplayer-subs" }
+kplayer-tv = { version = "0.1.0", path = "../kplayer-tv" }
+kplayer-translate = { version = "0.1.0", path = "../kplayer-translate", default-features = false }
+serde_json = "1.0.157"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.22", default-features = false }
+# The same version that ureq uses, to tell it where Android keeps its certificates.
+rustls-platform-verifier = "0.7"

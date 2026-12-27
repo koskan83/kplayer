@@ -2,16 +2,22 @@
 
 pub mod gemini;
 mod job;
+#[cfg(feature = "local")]
 mod local;
+#[cfg(feature = "local")]
 mod marian;
 pub mod mkv;
+#[cfg(feature = "local")]
 pub mod model;
+#[cfg(feature = "local")]
 mod pieces;
 pub mod subs;
+#[cfg_attr(not(feature = "local"), allow(dead_code))]
 mod units;
 
 pub use gemini::Gemini;
 pub use job::{Job, Update, cache_name, save};
+#[cfg(feature = "local")]
 pub use local::Local;
 pub use subs::Cue;
 use std::time::Duration;

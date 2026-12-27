@@ -11,6 +11,7 @@ const FORMAT_DOUBLE: c_int = 5;
 const EVENT_NONE: c_int = 0;
 const EVENT_SHUTDOWN: c_int = 1;
 const EVENT_LOG_MESSAGE: c_int = 2;
+const EVENT_COMMAND_REPLY: c_int = 5;
 const EVENT_END_FILE: c_int = 7;
 const EVENT_FILE_LOADED: c_int = 8;
 const EVENT_CLIENT_MESSAGE: c_int = 16;
@@ -84,6 +85,8 @@ pub enum Event {
     Error(String),
     /// The words of a `script-message` command, for keys that are bound to one.
     Message(Vec<String>),
+    /// What became of a command that was queued with this number.
+    Reply(u64, Result<()>),
     Shutdown,
 }
 
@@ -172,11 +175,16 @@ impl Mpv {
 
     /// Queues a command without waiting for it, for ones that touch the network.
     pub fn command_async(&self, args: &[&str]) -> Result<()> {
+        self.command_reply(0, args)
+    }
+
+    /// The same for ones that take long; `Event::Reply` tells when it is done. The number is not zero.
+    pub fn command_reply(&self, number: u64, args: &[&str]) -> Result<()> {
         let owned = args.iter().map(|a| cstring(a)).collect::<Result<Vec<_>>>()?;
         let mut raw: Vec<_> = owned.iter().map(|a| a.as_ptr()).collect();
         raw.push(ptr::null());
         // mpv copies the arguments before returning.
-        let code = unsafe { (self.api.command_async)(self.handle, 0, raw.as_mut_ptr()) };
+        let code = unsafe { (self.api.command_async)(self.handle, number, raw.as_mut_ptr()) };
         self.check(code, args.first().unwrap_or(&"command"))
     }
 
@@ -232,6 +240,9 @@ impl Mpv {
                     return events;
                 }
                 EVENT_FILE_LOADED => events.push(Event::FileLoaded),
+                EVENT_COMMAND_REPLY if ev.reply_userdata != 0 => {
+                    events.push(Event::Reply(ev.reply_userdata, self.check(ev.error, "command")));
+                }
                 EVENT_LOG_MESSAGE if !ev.data.is_null() => {
                     // SAFETY: a valid string, alive until the next wait_event call.
                     let text = unsafe { CStr::from_ptr((*ev.data.cast::<RawLog>()).text) };

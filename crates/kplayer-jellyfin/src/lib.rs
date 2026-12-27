@@ -6,6 +6,7 @@ pub use types::*;
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::time::Duration;
 use ureq::ResponseExt;
 use ureq::tls::{RootCerts, TlsConfig};
@@ -223,12 +224,28 @@ impl Client {
         self.items("/UserViews", &[])
     }
 
-    pub fn resume(&self) -> Result<Vec<Item>> {
-        self.items("/UserItems/Resume", &[("limit", "20"), ("mediaTypes", "Video")])
+    /// Up to `limit` items, without those of some libraries. An item does not say which library
+    /// it is in, so these are asked the same.
+    fn items_except(&self, path: &str, query: &[(&str, &str)], limit: &str, hidden: &[String]) -> Result<Vec<Item>> {
+        let ask = |more: &[(&str, &str)]| self.items(path, &[query, more].concat());
+        let mut found = ask(&[("limit", limit)])?;
+        for library in hidden {
+            if found.is_empty() {
+                break;
+            }
+            let inside: HashSet<_> = ask(&[("limit", "1000"), ("parentId", library)])?.into_iter().map(|i| i.id).collect();
+            found.retain(|i| !inside.contains(&i.id));
+        }
+        Ok(found)
     }
 
-    pub fn next_up(&self) -> Result<Vec<Item>> {
-        self.items("/Shows/NextUp", &[("limit", "20"), ("enableResumable", "false")])
+    /// `hidden`: ids of libraries that the server has. For others it would answer with everything.
+    pub fn resume(&self, hidden: &[String]) -> Result<Vec<Item>> {
+        self.items_except("/UserItems/Resume", &[("mediaTypes", "Video")], "20", hidden)
+    }
+
+    pub fn next_up(&self, hidden: &[String]) -> Result<Vec<Item>> {
+        self.items_except("/Shows/NextUp", &[("enableResumable", "false")], "20", hidden)
     }
 
     pub fn latest(&self, view: &str) -> Result<Vec<Item>> {
@@ -242,18 +259,16 @@ impl Client {
             Some("tvshows") => "Series",
             _ => "",
         };
-        let mut query = vec![("parentId", parent.id.as_str()), ("sortBy", "SortName"), ("sortOrder", "Ascending")];
+        let mut query = vec![("parentId", parent.id.as_str()), ("sortBy", "SortName"), ("sortOrder", "Ascending"), ("fields", "DateCreated,Genres")];
         if !kinds.is_empty() {
             query.extend([("recursive", "true"), ("includeItemTypes", kinds)]);
         }
         self.items("/Items", &query)
     }
 
-    pub fn search(&self, term: &str) -> Result<Vec<Item>> {
-        self.items(
-            "/Items",
-            &[("searchTerm", term), ("recursive", "true"), ("limit", "100"), ("includeItemTypes", "Movie,Series,Episode")],
-        )
+    pub fn search(&self, term: &str, hidden: &[String]) -> Result<Vec<Item>> {
+        let query = [("searchTerm", term), ("recursive", "true"), ("includeItemTypes", "Movie,Series,Episode")];
+        self.items_except("/Items", &query, "100", hidden)
     }
 
     pub fn item(&self, id: &str) -> Result<Item> {
@@ -262,7 +277,7 @@ impl Client {
 
     /// All episodes of a series, in order, without ones the server does not have.
     pub fn episodes(&self, series: &str) -> Result<Vec<Item>> {
-        self.items(&format!("/Shows/{series}/Episodes"), &[("isMissing", "false")])
+        self.items(&format!("/Shows/{series}/Episodes"), &[("isMissing", "false"), ("fields", "Overview")])
     }
 
     /// The episode to play after this one, if there is one.

@@ -1,18 +1,25 @@
 //! Application state. UI callbacks and worker threads only send a `Msg`; everything is
 //! applied here, on the UI thread, one message at a time.
 
+use crate::discs;
 use crate::download::{self, Job, Quality, Target};
 use crate::files::{self, Files};
+use crate::folders;
+use crate::home;
 use crate::images::{self, Images, Picture, Pixels};
 use crate::menus;
 use crate::overlay;
-use crate::pages::{self, Failure, Layout, Page, Place, Top};
+use crate::pages::{self, Failure, Layout, Page, Place, Section, Top};
+use crate::pin::{self, Guard};
 use crate::previews::Previews;
+use crate::shelf;
 use crate::sources::{Client, Sources};
+use crate::subsearch::{self, SubSearch};
 use crate::store::{self, Settings, clamp_scale};
 use crate::translation::{self, Translation, With};
-use crate::{Ask, Card, CardRow, ControlsWindow, DownloadStage, Header, HeaderKind, Library, Link, LinkIcon, Player, Screen};
-use crate::web::{self, Site, Web};
+use crate::tv::{self, Airing, Tv};
+use crate::{Ask, Card, CardRow, ControlsWindow, DownloadStage, Header, HeaderKind, Library, Link, LinkIcon, Player, RowKind, Screen};
+use crate::web::{self, Finder, Site, Web};
 use kplayer_jellyfin::{Device, Error, Item, Report, Result, Server, Session, Stream, Trickplay};
 use kplayer_mpv::Mpv;
 use kplayer_plex::{Account, Found, PLEX_TV};
@@ -21,7 +28,7 @@ use slint::{ComponentHandle, Global, Image, Model, ModelRc, VecModel};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -33,6 +40,12 @@ const NEXT_AFTER: Duration = Duration::from_secs(10);
 const SUBTITLES_WITHIN: Duration = Duration::from_secs(5);
 /// Where the code of Plex is typed.
 const PLEX_LINK: &str = "https://plex.tv/link";
+/// Where the keys of each service are given.
+const KEY_PAGES: [(&str, &str); 3] = [
+    ("gemini", "https://aistudio.google.com/apikey"),
+    ("opensubtitles", "https://www.opensubtitles.com/consumers"),
+    ("subdl", "https://subdl.com/panel/api"),
+];
 const QUICK_CONNECT_EVERY: Duration = Duration::from_secs(2);
 
 pub enum Msg {
@@ -48,9 +61,40 @@ pub enum Msg {
     WebStep { forward: bool },
     WebOpen(Site, String),
     WebFullscreen(Site, bool),
+    /// Whether the user is signed in there.
+    WebSigned(Site, bool),
+    /// The same, and the results, from a page that a search has opened out of sight.
+    FinderSigned(u64, Site, bool),
+    Found(u64, Site, Vec<Item>),
     /// An entry of the bar on the left.
     Go(String),
+    /// Leaves a library out of the bar, or brings it back.
+    ToggleHidden(String),
+    /// Shows a site or leaves it out, by its id.
+    ToggleSite(String),
+    /// The number that opens what is hidden; twice when it is a new one.
+    Pin(String, String),
+    LeavePin,
+    /// Away from a page for signing in.
+    LeaveSignIn,
     BeginSignIn,
+    /// The order and the filters of the library on screen, as places in their lists.
+    Arrange { sort: i32, genre: i32, unwatched: bool },
+    FilterChannels(String),
+    /// Into the favourite channels, or out of them.
+    ToggleStar(String),
+    /// To the channel after this one, or before it.
+    StepChannel(bool),
+    /// From the page with the settings: "gemini", "opensubtitles" or "subdl", and the key; without one it is forgotten.
+    KeepKey(String, String),
+    KeyPage(String),
+    KeepModel(String),
+    AddList(String),
+    RemoveList(usize),
+    /// Typed or chosen; `add` also puts it in the bar.
+    OpenFolder { path: String, add: bool },
+    /// Puts the folder on screen in the bar, or takes it out.
+    PinFolder,
     Back,
     Refresh,
     Search(String),
@@ -86,6 +130,8 @@ pub enum Msg {
     /// The mouse is over this part of the seek bar, 0 to 1; below zero when it has left.
     Hover(f64),
     Stop,
+    /// Subtitles from the internet or from a file; also from its workers.
+    Subs(subsearch::Event),
     // From workers; the number tells whether the answer is still wanted.
     Connected(u64, Result<Server>, Option<Session>),
     Code(u64, String),
@@ -106,12 +152,33 @@ pub enum Msg {
     ModelProgress(u32),
     ModelDone(std::result::Result<(), String>),
     Download(u64, download::Update),
+    Channels(u64, kplayer_tv::Answer),
 }
 
 struct Visit {
     place: Place,
     page: Option<Page>,
     scroll: f32,
+    /// Where the keyboard is: the line and the card. None until something was there.
+    at: Option<(i32, i32)>,
+    /// Of a series: the one that was chosen, if not the one with the next episode.
+    season: Option<usize>,
+    /// For a search only.
+    sites: Asked,
+}
+
+/// What a search gets from the sites, each in its own time.
+#[derive(Default)]
+struct Asked {
+    /// Tells it from other searches.
+    search: u64,
+    /// Those that have not answered yet.
+    left: Vec<Site>,
+    /// In the order they came, so that nothing on screen moves.
+    found: Vec<Section>,
+    problems: Vec<String>,
+    /// Someone was signed in somewhere.
+    answered: bool,
 }
 
 enum Slot {
@@ -152,10 +219,19 @@ pub struct App {
     plex_problem: Option<String>,
     /// A page came without everything that belongs to it.
     incomplete: bool,
+    /// The page has been asked for and is not there yet.
+    loading: bool,
+    /// What is missing from it.
+    page_problem: Option<String>,
     /// Why the server that is remembered could not be reached.
     offline: Option<String>,
     /// The libraries of all servers.
     views: Vec<Item>,
+    /// The hidden ones can be seen, after the number of the user.
+    unlocked: bool,
+    guard: Guard,
+    /// To hide once there is a number.
+    to_hide: Option<String>,
     files: Files,
     local: Option<Local>,
     /// The sites that were opened; each keeps its page while another is shown.
@@ -167,6 +243,11 @@ pub struct App {
     /// It could not be made; tried again only when asked.
     web_failed: bool,
     web_full: bool,
+    /// Pages out of sight, for the last search.
+    finders: Vec<Finder>,
+    /// Ticks until the next one is made; each holds up the window for a moment.
+    find_in: u8,
+    searches: u64,
     download: Option<Job>,
     /// Bumped with every download.
     downloads: u64,
@@ -184,6 +265,12 @@ pub struct App {
     slots: HashMap<Picture, Vec<Slot>>,
     cards: Vec<Rc<VecModel<Card>>>,
     columns: usize,
+    channel_columns: usize,
+    tv: Tv,
+    airing: Option<Airing>,
+    /// To say once mpv has said what it has to say.
+    say: Option<String>,
+    settings_problem: String,
     now: Option<NowPlaying>,
     /// Subtitle files to add once the video they came with has opened.
     waiting_subs: Vec<String>,
@@ -206,6 +293,7 @@ pub struct App {
     fetching: Option<(u32, Arc<AtomicBool>)>,
     reports: Option<Sender<ReportJob>>,
     reports_done: Receiver<()>,
+    subs: SubSearch,
 }
 
 fn small(image: kplayer_jellyfin::ImageRef) -> Picture {
@@ -214,6 +302,13 @@ fn small(image: kplayer_jellyfin::ImageRef) -> Picture {
 
 /// Picture shown for an item: episodes outside their series page use the series poster.
 fn picture(item: &Item, layout: Layout) -> Option<Picture> {
+    if item.kind == web::PAGE || item.kind == tv::CHANNEL {
+        let tag = item.image_tags.as_ref()?.get("Primary")?.clone();
+        return Some(small(kplayer_jellyfin::ImageRef { item_id: item.id.clone(), kind: images::WEB, tag }));
+    }
+    if let Some(path) = files::path(item) {
+        return Some(small(kplayer_jellyfin::ImageRef { item_id: item.id.clone(), kind: images::FILE, tag: path.into() }));
+    }
     if item.kind == "Episode" && !layout.is_wide() {
         if let (Some(id), Some(tag)) = (&item.series_id, &item.series_primary_image_tag) {
             return Some(small(kplayer_jellyfin::ImageRef { item_id: id.clone(), kind: "Primary", tag: tag.clone() }));
@@ -226,6 +321,9 @@ fn picture(item: &Item, layout: Layout) -> Option<Picture> {
 
 /// The picture behind the top of the home page.
 fn large_picture(item: &Item) -> Option<Picture> {
+    if files::path(item).is_some() {
+        return picture(item, Layout::Wide).map(|p| Picture { width: images::LARGE, ..p });
+    }
     item.backdrop().or_else(|| item.image()).map(|image| Picture { image, width: images::LARGE })
 }
 
@@ -239,8 +337,15 @@ fn card(item: &Item, layout: Layout, image: Image) -> Card {
     let (title, subtitle) = match (item.kind.as_str(), layout) {
         ("Episode", Layout::Wide) => {
             let number = item.index_number.map(|n| format!("{n}. ")).unwrap_or_default();
-            (format!("{number}{}", item.title()), pages::clock(item.duration()))
+            let length = (item.duration() > 0.0).then(|| pages::clock(item.duration()));
+            let about = length.into_iter().chain(pages::remaining(item)).collect::<Vec<_>>();
+            (format!("{number}{}", item.title()), about.join(" · "))
         }
+        (_, Layout::Files) => {
+            let left = pages::remaining(item).or_else(|| item.overview.clone());
+            (item.title().to_string(), left.unwrap_or_default())
+        }
+        (web::PAGE, _) => (item.title().to_string(), item.overview.clone().unwrap_or_default()),
         ("Episode", _) => (item.series_name.clone().unwrap_or_default(), episode_line(item)),
         _ => {
             let year = item.production_year.map(|y| y.to_string());
@@ -252,22 +357,49 @@ fn card(item: &Item, layout: Layout, image: Image) -> Card {
         id: item.id.as_str().into(),
         title: title.into(),
         subtitle: subtitle.into(),
+        about: item.overview.as_deref().filter(|_| layout == Layout::Wide).unwrap_or_default().into(),
         image,
+        icon: icon(item),
         progress: item.progress() as f32,
-        played: item.played(),
+        // What was begun again is not done with.
+        played: item.played() && item.progress() == 0.0,
+        ..Default::default()
     }
 }
+
+/// Stands in for a picture that is not there.
+fn icon(item: &Item) -> LinkIcon {
+    match item.kind.as_str() {
+        "Series" | "Season" | "Episode" => LinkIcon::Tv,
+        tv::CHANNEL => LinkIcon::Live,
+        _ if item.is_playable() || item.kind == web::PAGE || files::path(item).is_some() => LinkIcon::Film,
+        _ => LinkIcon::Folder,
+    }
+}
+
+/// What the id of a card for a season begins with; the rest is its place.
+const SEASON: &str = "season:";
+/// The entries of the bar that are pages of their own.
+const TV: &str = "tv";
+const SETTINGS: &str = "settings";
+const FILES: &str = "files";
+
+/// The entry of the bar that lists the hidden libraries.
+const HIDDEN: &str = "hidden";
 
 /// The bar on the left gets narrow with the window; must match library.slint.
 pub fn bar_width(window: f32) -> f32 {
     if window < 900.0 { 68.0 } else { 216.0 }
 }
 
-/// How many posters fit in a line, for a window this wide.
-fn columns_for(width: f32) -> usize {
-    // The bar on the left, 24 px margins, 160 px cards, 16 px gaps; must match library.slint.
-    (((width - bar_width(width) - 48.0 + 16.0) / (160.0 + 16.0)) as usize).max(1)
+/// How many posters, or channels, of at least this width fit in a line, for a window this wide.
+fn columns_for(width: f32, card: f32) -> usize {
+    // The bar on the left, 24 px margins, 16 px gaps; must match library-cards.slint, which shares
+    // what is left among the cards.
+    (((width - bar_width(width) - 48.0 + 16.0) / (card + 16.0)) as usize).max(1)
 }
+const POSTER: f32 = 160.0;
+const CHANNEL: f32 = 184.0;
 
 impl App {
     pub fn new(ui: &ControlsWindow, tx: Sender<Msg>) -> Self {
@@ -289,6 +421,7 @@ impl App {
         });
         let mut app = Self {
             ui: ui.as_weak(),
+            subs: SubSearch::new(ui.as_weak(), tx.clone()),
             images: Images::new(&tx),
             tx,
             settings: Settings::load(),
@@ -298,8 +431,13 @@ impl App {
             plex_sign_in: Arc::default(),
             plex_problem: None,
             incomplete: false,
+            loading: false,
+            page_problem: None,
             offline: None,
             views: Vec::new(),
+            unlocked: false,
+            guard: Guard::new(),
+            to_hide: None,
             files: Files::load(),
             local: None,
             webs: Vec::new(),
@@ -307,6 +445,9 @@ impl App {
             web_in: 0,
             web_failed: false,
             web_full: false,
+            finders: Vec::new(),
+            find_in: 0,
+            searches: 0,
             download: None,
             downloads: 0,
             downloaded: Vec::new(),
@@ -318,6 +459,11 @@ impl App {
             slots: HashMap::new(),
             cards: Vec::new(),
             columns: 1,
+            channel_columns: 1,
+            tv: Tv::default(),
+            airing: None,
+            say: None,
+            settings_problem: String::new(),
             now: None,
             waiting_subs: Vec::new(),
             chapters: Vec::new(),
@@ -342,7 +488,8 @@ impl App {
             app.visit(Place::Home);
             return app;
         }
-        app.show();
+        // The rest of the page comes with the servers.
+        app.open(Place::Home);
         if let Some(session) = jellyfin {
             app.connect(app.settings.server.clone(), Some(session));
         }
@@ -424,6 +571,7 @@ impl App {
                     });
                 }
                 self.leave("");
+                self.visit(Place::Settings);
             }
             Msg::BeginPlex => self.begin_plex(),
             Msg::OpenPlexLink => web::open_outside(PLEX_LINK),
@@ -458,8 +606,20 @@ impl App {
                 self.leave_plex(None);
                 self.history.clear();
                 self.visit(Place::Home);
+                self.visit(Place::Settings);
+            }
+            Msg::Go(id) if id == HIDDEN => {
+                if self.unlocked { self.lock() } else { self.ask_pin(None) }
+            }
+            Msg::Pin(pin, again) => self.pin_given(&pin, &again),
+            Msg::LeavePin => {
+                self.to_hide = None;
+                self.library(|l| l.set_screen(Screen::Browse));
+                self.settle();
             }
             Msg::Go(id) => self.go(&id),
+            Msg::ToggleHidden(id) => self.toggle_hidden(id),
+            Msg::ToggleSite(id) => self.toggle_site(&id),
             Msg::WebStep { forward } => {
                 if let Some(web) = self.web() {
                     web.step(forward);
@@ -475,6 +635,68 @@ impl App {
                     self.web_full = full;
                 }
             }
+            Msg::LeaveSignIn => {
+                self.abandon_sign_in();
+                self.abandon_plex_code();
+                self.library(|l| l.set_screen(Screen::Browse));
+                if self.history.is_empty() { self.visit(Place::Home) } else { self.settle() }
+            }
+            Msg::Arrange { sort, genre, unwatched } => self.arrange(sort, genre, unwatched),
+            Msg::FilterChannels(text) => {
+                self.tv.filter = text;
+                if self.is_at(&Place::Tv) {
+                    self.top();
+                    self.show();
+                    self.settle();
+                }
+            }
+            Msg::ToggleStar(id) => self.toggle_star(&id),
+            Msg::StepChannel(forward) => {
+                let next = self.airing.as_ref().and_then(|a| self.tv.beside(&a.id, forward));
+                if let (Some(id), Some(mpv)) = (next, mpv) {
+                    self.play_channel(mpv, &id);
+                }
+            }
+            Msg::Channels(n, answer) if n == self.tv.asked => {
+                self.tv.take(answer);
+                if matches!(self.history.last(), Some(Visit { place: Place::Tv | Place::Home | Place::Search(_), .. })) {
+                    self.keep_scroll();
+                    self.show();
+                    self.settle();
+                }
+            }
+            Msg::KeepKey(id, key) => self.keep_key(&id, key.trim()),
+            Msg::KeyPage(id) => {
+                if let Some((_, page)) = KEY_PAGES.iter().find(|(k, _)| *k == id) {
+                    web::open_outside(page);
+                }
+            }
+            Msg::KeepModel(name) => {
+                self.settings.gemini_model = store::model_name(&name);
+                self.settings.save();
+                self.show_settings();
+            }
+            Msg::AddList(list) => {
+                let list = list.trim().trim_matches('"').to_string();
+                let known = self.settings.tv_lists.contains(&list);
+                self.settings_problem = match list.as_str() {
+                    "" => String::new(),
+                    l if l.starts_with("http://") || l.starts_with("https://") || Path::new(l).is_file() => String::new(),
+                    _ => "Η λίστα πρέπει να είναι διεύθυνση που αρχίζει με http ή αρχείο που υπάρχει.".into(),
+                };
+                if self.settings_problem.is_empty() && !list.is_empty() && !known {
+                    self.settings.tv_lists.push(list);
+                    self.lists_changed();
+                }
+                self.show_settings();
+            }
+            Msg::RemoveList(n) if n < self.settings.tv_lists.len() => {
+                self.settings.tv_lists.remove(n);
+                self.lists_changed();
+                self.show_settings();
+            }
+            Msg::OpenFolder { path, add } => self.open_folder(&path, add, mpv),
+            Msg::PinFolder => self.pin_folder(),
             Msg::BeginSignIn => {
                 self.abandon_plex_code();
                 self.library(|l| l.set_screen(Screen::Connect));
@@ -487,20 +709,29 @@ impl App {
                     self.history.pop();
                 }
                 self.visit(Place::Search(term));
+                self.ask_sites();
             }
             Msg::SearchSite(id) => {
                 let Some(Visit { place: Place::Search(term), .. }) = self.history.last() else { return };
                 let Some(site) = Site::ALL.into_iter().find(|s| s.id() == id) else { return };
                 let url = site.search(term);
-                self.visit(Place::Web(site));
-                match self.web() {
-                    Some(web) => web.open(&url),
-                    None => self.web_url = Some(url),
+                self.open_site(site, &url);
+            }
+            Msg::WebSigned(site, signed_in) => self.note_site(site, signed_in),
+            Msg::FinderSigned(n, site, signed_in) if n == self.searches => {
+                self.note_site(site, signed_in);
+                match self.finders.iter_mut().find(|f| f.site() == site) {
+                    Some(finder) if signed_in => finder.signed_in(),
+                    // The user does not use this one; nothing is missing.
+                    Some(_) => self.site_answered(site, None),
+                    None => {}
                 }
             }
+            Msg::Found(n, site, items) if n == self.searches => self.site_answered(site, Some(Ok(items))),
             Msg::Back if self.history.len() > 1 => {
                 self.history.pop();
                 self.show();
+                self.library(|l| l.set_page(l.get_page() + 1));
                 self.reload();
             }
             Msg::Refresh if self.site().is_some() => {
@@ -510,7 +741,18 @@ impl App {
                     web.reload();
                 }
             }
+            Msg::Refresh if self.is_at(&Place::Tv) => {
+                self.ask_channels(true);
+                self.settle();
+            }
+            Msg::Refresh if self.is_among_folders() => self.reload(),
             Msg::Refresh => {
+                // Sites that did not answer get another chance.
+                if self.history.last().is_some_and(|v| !v.sites.problems.is_empty()) {
+                    self.keep_scroll();
+                    self.ask_sites();
+                    self.show();
+                }
                 // The servers may be there again, or somewhere else.
                 let jellyfin = self.settings.session().filter(|_| self.offline.is_some());
                 let plex = self.plex.is_some() && (self.plex_problem.is_some() || self.incomplete);
@@ -524,11 +766,26 @@ impl App {
                 }
             }
             Msg::Loaded(n, result) if n == self.load => self.loaded(result),
+            Msg::Open(id) if id.starts_with(SEASON) => {
+                self.keep_scroll();
+                if let Some(visit) = self.history.last_mut() {
+                    visit.season = id[SEASON.len()..].parse().ok();
+                }
+                self.show();
+            }
+            Msg::Open(id) if id.starts_with(tv::ID) => {
+                let Some(mpv) = mpv else { return self.status("Το mpv δεν είναι διαθέσιμο.") };
+                self.tv.order = tv::order(&self.sections());
+                self.play_channel(mpv, &id);
+            }
             Msg::Open(id) => {
                 let Some(item) = self.items.get(&id).cloned() else { return };
+                if let Some((site, url)) = Site::of(&item) {
+                    return self.open_site(site, url);
+                }
                 match item.kind.as_str() {
                     "Movie" | "Series" => self.visit(Place::Title(item)),
-                    _ if item.is_playable() => self.play(mpv, item, false),
+                    _ if item.is_playable() || files::path(&item).is_some() => self.play(mpv, item, false),
                     _ => self.visit(Place::Folder(item)),
                 }
             }
@@ -540,8 +797,9 @@ impl App {
             Msg::NeedImage(id) => self.need_image(&id),
             Msg::Image(image, pixels) => {
                 let (picture, dropped) = self.images.finish(image.clone(), pixels);
-                if let Some(picture) = picture {
-                    self.put_picture(&image, picture);
+                match picture {
+                    Some(picture) => self.put_picture(&image, picture),
+                    None => self.miss_picture(&image),
                 }
                 for old in dropped {
                     self.put_picture(&old, Image::default());
@@ -653,6 +911,7 @@ impl App {
                 self.settings.downloads = path;
                 self.settings.save();
                 self.show_download_folder();
+                self.show_settings();
             }
             Msg::ShowDownload => {
                 let last = self.downloaded.last().and_then(|f| f.parent()).map(PathBuf::from);
@@ -672,6 +931,7 @@ impl App {
                     self.finish(mpv);
                 }
             }
+            Msg::Subs(event) => self.subs.handle(event, mpv),
             // The server now knows the new position, so what is on screen is out of date.
             Msg::Reported if self.now.is_none() => self.reload(),
             _ => {}
@@ -892,7 +1152,10 @@ impl App {
         self.library(|l| l.set_screen(Screen::Browse));
         let place = match Site::ALL.into_iter().find(|s| s.id() == id) {
             Some(site) => Place::Web(site),
-            None => self.views.iter().find(|v| v.id == id).cloned().map_or(Place::Home, Place::Folder),
+            None if id == TV => Place::Tv,
+            None if id == SETTINGS => Place::Settings,
+            None if id == FILES => Place::Files,
+            None => self.libraries().into_iter().find(|v| v.id == id).map_or(Place::Home, Place::Folder),
         };
         if place == Place::Home {
             self.history.clear();
@@ -903,40 +1166,151 @@ impl App {
         self.visit(place);
     }
 
+    /// Takes what is hidden off the screen again.
+    fn lock(&mut self) {
+        self.unlocked = false;
+        self.finders.clear();
+        self.go("home");
+    }
+
+    /// `hide`: what to hide after a number has been chosen.
+    fn ask_pin(&mut self, hide: Option<String>) {
+        self.abandon_sign_in();
+        self.abandon_plex_code();
+        self.to_hide = hide;
+        let new = self.settings.pin.is_empty();
+        self.library(|l| {
+            l.set_pin_new(new);
+            l.set_screen(Screen::Pin);
+        });
+        self.status("");
+    }
+
+    fn pin_given(&mut self, pin: &str, again: &str) {
+        if self.settings.pin.is_empty() {
+            if !pin::is_good(pin) {
+                return self.status("Το PIN έχει από 4 μέχρι 12 ψηφία.");
+            }
+            if pin != again {
+                return self.status("Τα δύο PIN δεν είναι ίδια.");
+            }
+            let Some(sealed) = pin::seal(pin) else { return self.status("Το PIN δεν αποθηκεύτηκε.") };
+            self.settings.pin = sealed;
+        } else {
+            if let Some(seconds) = self.guard.wait(self.settings.pin_tries) {
+                return self.status(&format!("Πολλές λάθος προσπάθειες. Δοκίμασε ξανά σε {seconds} δευτερόλεπτα."));
+            }
+            if !pin::opens(pin, &self.settings.pin) {
+                self.guard.fail();
+                self.settings.pin_tries += 1;
+                self.settings.save();
+                return self.status("Λάθος PIN.");
+            }
+        }
+        self.settings.pin_tries = 0;
+        self.settings.save();
+        self.library(|l| l.set_screen(Screen::Browse));
+        self.status("");
+        match self.to_hide.take() {
+            Some(id) => self.toggle_hidden(id),
+            None => {
+                self.unlocked = true;
+                self.show();
+                self.reload();
+            }
+        }
+    }
+
+    fn toggle_hidden(&mut self, id: String) {
+        if self.settings.pin.is_empty() {
+            return self.ask_pin(Some(id));
+        }
+        let hide = !self.settings.hidden.remove(&id);
+        if hide {
+            self.settings.hidden.insert(id.clone());
+        }
+        // With nothing left to protect, what is hidden next should go away at once.
+        self.unlocked &= !self.settings.hidden.is_empty();
+        self.settings.save();
+        self.library(|l| l.set_links(ModelRc::new(VecModel::from(self.links()))));
+        let inside = self.history.iter().any(|v| matches!(&v.place, Place::Folder(item) if item.id == id));
+        if hide && inside {
+            self.go("home");
+        } else if self.is_at(&Place::Home) || self.is_among_folders() {
+            self.reload();
+        }
+        self.show_settings();
+    }
+
+    fn toggle_site(&mut self, id: &str) {
+        let Some(site) = Site::ALL.into_iter().find(|s| s.id() == id) else { return };
+        if !self.settings.sites_off.remove(id) {
+            self.settings.sites_off.insert(id.into());
+            // Its page would stay open behind the others.
+            self.webs.retain(|w| w.site() != site);
+        }
+        self.settings.save();
+        self.library(|l| l.set_links(ModelRc::new(VecModel::from(self.links()))));
+        self.show_settings();
+    }
+
+    /// Those of the servers, after the folders that the user has added.
+    fn libraries(&self) -> Vec<Item> {
+        self.settings.folders.iter().map(|f| folders::item(f)).chain(self.views.iter().cloned()).collect()
+    }
+
     fn links(&self) -> Vec<Link> {
+        let libraries = self.libraries();
         let place = |v: &Visit| match &v.place {
             Place::Home => Some("home".to_string()),
-            Place::Folder(item) if self.views.iter().any(|v| v.id == item.id) => Some(item.id.clone()),
+            Place::Folder(item) if libraries.iter().any(|v| v.id == item.id) => Some(item.id.clone()),
             Place::Web(site) => Some(site.id().into()),
+            Place::Tv => Some(TV.into()),
+            Place::Files => Some(FILES.into()),
+            Place::Settings => Some(SETTINGS.into()),
             _ => None,
         };
         let current = self.history.iter().rev().find_map(place).unwrap_or_default();
         let link = |id: &str, title: &str, icon| {
-            Link { id: id.into(), title: title.into(), icon, current: id == current, heading: "".into() }
+            Link { id: id.into(), title: title.into(), icon, current: id == current, ..Default::default() }
         };
-        // With several servers, their names stand above their libraries.
-        let several = self.sources.all().len() > 1;
+        // The name of each server stands above its libraries.
         let mut last = String::new();
-        let mut links = vec![link("home", "Αρχική", LinkIcon::Home)];
-        links.extend(self.views.iter().map(|v| {
+        let mut links = vec![link("home", "Αρχική", LinkIcon::Home), link(TV, "Τηλεόραση", LinkIcon::Live), link(FILES, "Φάκελοι", LinkIcon::Folder)];
+        let library = |v: &Item| {
             let icon = match v.collection_type.as_deref() {
                 Some("movies") => LinkIcon::Film,
                 Some("tvshows") => LinkIcon::Tv,
                 _ => LinkIcon::Folder,
             };
             let mut link = link(&v.id, v.title(), icon);
+            link.inside = true;
+            link
+        };
+        let (hidden, seen): (Vec<_>, Vec<_>) = libraries.iter().partition(|v| self.settings.hidden.contains(&v.id));
+        links.extend(seen.into_iter().map(|v| {
+            let mut link = library(v);
             let from = self.sources.of(&v.id).map(|c| c.label()).unwrap_or_default();
-            if several && from != last {
+            if from != last {
                 link.heading = from.as_str().into();
+                link.heading_icon = if v.id.starts_with(kplayer_plex::ID) { LinkIcon::Plex } else { LinkIcon::Server };
                 last = from;
             }
             link
         }));
-        links.extend(Site::ALL.map(|site| {
+        if !hidden.is_empty() {
+            let title = if self.unlocked { "Κλείδωμα κρυμμένων".to_string() } else { format!("Κρυμμένοι φάκελοι ({})", hidden.len()) };
+            links.push(link(HIDDEN, &title, LinkIcon::Hidden));
+        }
+        if self.unlocked {
+            links.extend(hidden.into_iter().map(|v| Link { hidden: true, ..library(v) }));
+        }
+        links.extend(self.settings.shown_sites().into_iter().enumerate().map(|(n, site)| {
             let mut link = link(site.id(), site.title(), site_icon(site));
             // Otherwise they would seem to belong to the last server.
-            if several && site == Site::ALL[0] {
+            if !libraries.is_empty() && n == 0 {
                 link.heading = "Σελίδες".into();
+                link.heading_icon = LinkIcon::None;
             }
             link
         }));
@@ -946,25 +1320,47 @@ impl App {
     /// Notes how far the page is scrolled, before something else is drawn.
     fn keep_scroll(&mut self) {
         if let (Some(ui), Some(visit)) = (self.ui.upgrade(), self.history.last_mut()) {
-            visit.scroll = Library::get(&ui).get_scroll();
+            let library = Library::get(&ui);
+            visit.scroll = library.get_scroll();
+            visit.at = Some((library.get_at_row(), library.get_at_column()));
         }
     }
 
     fn visit(&mut self, place: Place) {
+        self.open(place);
+        self.reload();
+    }
+
+    /// Shows what is known of a page without asking for it.
+    fn open(&mut self, place: Place) {
         self.keep_scroll();
         self.web_url = None;
-        self.history.push(Visit { place, page: None, scroll: 0.0 });
+        self.settings_problem.clear();
+        self.history.push(Visit { place, page: None, scroll: 0.0, at: None, season: None, sites: Asked::default() });
         self.show();
-        self.reload();
+        self.library(|l| l.set_page(l.get_page() + 1));
     }
 
     fn reload(&mut self) {
         let Some(visit) = self.history.last() else { return };
         self.load += 1;
-        if matches!(visit.place, Place::Web(_)) {
+        self.page_problem = None;
+        self.loading = !matches!(visit.place, Place::Web(_) | Place::Tv | Place::Settings);
+        let mine = !self.settings.tv_favourites.is_empty() || !self.settings.tv_last.is_empty();
+        let wants_channels = matches!(visit.place, Place::Tv | Place::Search(_)) || (visit.place == Place::Home && mine);
+        if !self.loading && !wants_channels {
             return self.status("");
         }
-        let (n, place, sources) = (self.load, visit.place.clone(), self.sources.clone());
+        let (n, place) = (self.load, visit.place.clone());
+        if wants_channels && !self.tv.loaded && !self.tv.loading {
+            self.ask_channels(false);
+        }
+        if place == Place::Tv {
+            return self.settle();
+        }
+        let hidden = if self.unlocked { Default::default() } else { self.settings.hidden.clone() };
+        let begun = if place == Place::Home { self.files.begun(home::BEGUN) } else { Vec::new() };
+        let sources = Sources { hidden, folders: self.settings.folders.clone(), begun, ..self.sources.clone() };
         self.busy();
         self.spawn(move |tx| drop(tx.send(Msg::Loaded(n, pages::fetch(&sources, &place)))));
     }
@@ -977,34 +1373,224 @@ impl App {
         }
     }
 
+    fn open_site(&mut self, site: Site, url: &str) {
+        self.visit(Place::Web(site));
+        match self.web() {
+            Some(web) => web.open(url),
+            None => self.web_url = Some(url.into()),
+        }
+    }
+
+    fn note_site(&mut self, site: Site, signed_in: bool) {
+        if self.settings.sites.insert(site.id().into(), signed_in) != Some(signed_in) {
+            self.settings.save();
+        }
+    }
+
+    /// Has the search on screen go on to the sites, except where the user is not signed in.
+    fn ask_sites(&mut self) {
+        self.finders.clear();
+        self.searches += 1;
+        let left = self.settings.shown_sites().into_iter().filter(|s| s.is_open() || self.settings.sites.get(s.id()) != Some(&false)).collect();
+        if let Some(visit) = self.history.last_mut() {
+            visit.sites = Asked { search: self.searches, left, ..Default::default() };
+        }
+        self.settle();
+    }
+
+    /// Opens the pages for a search one after the other, and gives up on those that are late.
+    fn tend_finders(&mut self, window: &slint::Window, free: bool) {
+        let n = self.searches;
+        let asked = self.history.iter().find(|v| n > 0 && v.sites.search == n);
+        let Some(Visit { place: Place::Search(term), sites, .. }) = asked else {
+            self.finders.clear();
+            return;
+        };
+        let next = sites.left.iter().copied().find(|s| self.finders.iter().all(|f| f.site() != *s));
+        if let Some(late) = self.finders.iter().find(|f| f.is_late()).map(Finder::site) {
+            return self.site_answered(late, Some(Err("δεν ήρθαν αποτελέσματα".into())));
+        }
+        let Some(site) = next.filter(|_| free) else {
+            self.find_in = 6;
+            return;
+        };
+        if self.find_in > 0 {
+            self.find_in -= 1;
+            return;
+        }
+        self.find_in = 6;
+        let known = self.settings.sites.get(site.id()) == Some(&true);
+        match Finder::new(site, term, known, n, window, &self.tx) {
+            Ok(finder) => self.finders.push(finder),
+            Err(e) => self.site_answered(site, Some(Err(e.to_string()))),
+        }
+    }
+
+    /// None when the user is not signed in there.
+    fn site_answered(&mut self, site: Site, answer: Option<std::result::Result<Vec<Item>, String>>) {
+        self.finders.retain(|f| f.site() != site);
+        let n = self.searches;
+        let known = self.settings.sites.get(site.id()) == Some(&true);
+        let Some(at) = self.history.iter().position(|v| v.sites.search == n && v.sites.left.contains(&site)) else { return };
+        let shown = at + 1 == self.history.len();
+        let asked = &mut self.history[at].sites;
+        asked.left.retain(|s| *s != site);
+        match answer {
+            Some(Ok(items)) => {
+                asked.answered = true;
+                if !items.is_empty() {
+                    let section = pages::found(site, items);
+                    asked.found.push(section.clone());
+                    if shown {
+                        // Added below what is there, which stays as the user has it.
+                        let rows = self.rows_of(&section);
+                        self.library(|l| {
+                            let all = l.get_rows();
+                            if let Some(all) = all.as_any().downcast_ref::<VecModel<CardRow>>() {
+                                all.extend(rows);
+                            }
+                        });
+                    }
+                }
+            }
+            Some(Err(problem)) if known => {
+                asked.answered = true;
+                asked.problems.push(format!("{}: {problem}", site.title()));
+            }
+            _ => {}
+        }
+        if shown {
+            self.settle();
+        }
+    }
+
+    /// Says what is missing from the page, or that more is on the way.
+    fn settle(&self) {
+        let Some(visit) = self.history.last() else { return };
+        let tv = visit.place == Place::Tv;
+        let local = self.is_among_folders();
+        let missing = [&self.offline, &self.plex_problem, &self.page_problem].into_iter().flatten();
+        // Folders and channels have nothing to do with the servers.
+        let missing = missing.filter(|m| !tv && (!local || Some(*m) == self.page_problem.as_ref()));
+        let channels = self.tv.problems.iter().filter(|_| tv);
+        let problems: Vec<_> = missing.chain(&visit.sites.problems).chain(channels).map(String::as_str).collect();
+        let empty = visit.page.as_ref().is_none_or(|p| p.top.is_none() && p.sections.is_empty()) && visit.sites.found.is_empty();
+        let channels = matches!(&visit.place, Place::Search(term) if !self.tv.matching(term).is_empty());
+        let waiting = self.loading || !visit.sites.left.is_empty() || (tv && self.tv.loading);
+        let own = tv || matches!(visit.place, Place::Home | Place::Settings);
+        let nothing = empty && !channels && !waiting && !own && (!self.sources.is_empty() || visit.sites.answered);
+        self.status(&match problems.is_empty() {
+            true if local && empty && !waiting => "Δεν υπάρχουν βίντεο ή φάκελοι εδώ.".to_string(),
+            true if nothing => "Δεν βρέθηκε τίποτα.".to_string(),
+            _ => problems.join(" · "),
+        });
+        self.library(|l| l.set_busy(waiting));
+    }
+
     fn loaded(&mut self, result: std::result::Result<Page, Failure>) {
         let mut page = match result {
             Ok(page) => page,
-            Err(e) => return self.failed(e),
+            Err(e @ Failure { jellyfin: true, error: Error::Unauthorized }) => return self.failed(e),
+            Err(e) => {
+                self.loading = false;
+                self.incomplete = true;
+                self.page_problem = Some(format!("Κάτι πήγε στραβά: {}", e.error));
+                return self.settle();
+            }
         };
-        let problem = page.problem.take();
-        self.incomplete = problem.is_some();
+        self.loading = false;
+        self.page_problem = page.problem.take();
+        self.incomplete = self.page_problem.is_some();
         if let Some(views) = page.views.take() {
             self.views = views;
             self.library(|l| l.set_links(ModelRc::new(VecModel::from(self.links()))));
         }
-        let empty = page.top.is_none() && page.sections.is_empty();
-        let Some(visit) = self.history.last() else { return };
-        let welcome = visit.place == Place::Home && empty && self.sources.is_empty() && self.plex.is_none();
-        let nothing = if empty && !welcome && !self.sources.is_empty() { "Δεν βρέθηκε τίποτα." } else { "" };
-        let problems: Vec<_> = [&self.offline, &self.plex_problem, &problem].into_iter().flatten().map(String::as_str).collect();
-        self.status(&if problems.is_empty() { nothing.to_string() } else { problems.join(" · ") });
-        self.library(|l| l.set_welcome(welcome));
+        for section in &mut page.sections {
+            self.files.mark(&mut section.items);
+        }
         if self.history.last().is_some_and(|v| v.page.as_ref() != Some(&page)) {
             // Keep the place in the list when refreshing what is already shown.
             if self.history.last().is_some_and(|v| v.page.is_some()) {
                 self.keep_scroll();
             }
             if let Some(visit) = self.history.last_mut() {
+                // Something new on top is not left above the edge, unless the user has gone elsewhere.
+                let had_top = visit.page.as_ref().is_some_and(|p| p.top.is_some());
+                if page.top.is_some() && !had_top && visit.scroll == 0.0 && visit.at == Some((0, 0)) {
+                    visit.at = None;
+                }
                 visit.page = Some(page);
             }
             self.show();
         }
+        self.settle();
+    }
+
+    /// Nothing to offer on the home page yet: neither a server nor anything that was watched.
+    fn is_new(&self) -> bool {
+        let watched = !self.files.is_empty() || !self.settings.tv_favourites.is_empty() || !self.settings.tv_last.is_empty();
+        !watched && !self.has_server()
+    }
+
+    /// One is there, or is remembered.
+    fn has_server(&self) -> bool {
+        !self.sources.is_empty() || self.plex.is_some() || self.settings.session().is_some()
+    }
+
+    /// The buttons of the home page that lead to everything else.
+    fn shortcut_row(&mut self) -> CardRow {
+        let cards = Rc::new(VecModel::from(home::shortcuts(self.has_server(), &self.settings.shown_sites())));
+        self.cards.push(cards.clone());
+        CardRow { kind: RowKind::Shortcuts, cards: cards.into(), ..Default::default() }
+    }
+
+    /// The lines of cards of a section, to go below those already made.
+    fn rows_of(&mut self, section: &Section) -> Vec<CardRow> {
+        let per_row = match section.layout {
+            Layout::Grid => self.columns,
+            Layout::Channels | Layout::Files => self.channel_columns,
+            // The episodes of a season stand one below the other.
+            Layout::Wide => 1,
+            _ => section.items.len().max(1),
+        };
+        let mut heading = section.title.as_str();
+        let mut rows = Vec::new();
+        for chunk in section.items.chunks(per_row) {
+            let row = self.cards.len();
+            let cards: Vec<Card> = chunk
+                .iter()
+                .enumerate()
+                .map(|(column, item)| {
+                    let image = picture(item, section.layout);
+                    let ready = image.as_ref().and_then(|i| self.images.peek(i)).unwrap_or_default();
+                    let missing = image.as_ref().is_none_or(|i| self.images.has_failed(i));
+                    if let Some(image) = image {
+                        self.slots.entry(image).or_default().push(Slot::Card(row, column));
+                    }
+                    self.items.insert(item.id.clone(), item.clone());
+                    let mut card = Card { missing, ..card(item, section.layout, ready) };
+                    card.played &= section.title != pages::RESUME;
+                    self.mark_channel(item, &mut card);
+                    card
+                })
+                .collect();
+            let cards = Rc::new(VecModel::from(cards));
+            self.cards.push(cards.clone());
+            rows.push(CardRow {
+                // Only over the first line of a grid.
+                title: std::mem::take(&mut heading).into(),
+                cards: cards.into(),
+                kind: match section.layout {
+                    Layout::Posters => RowKind::Posters,
+                    Layout::Grid => RowKind::Grid,
+                    Layout::Channels => RowKind::Channels,
+                    Layout::Files => RowKind::Files,
+                    Layout::Wide => RowKind::Episode,
+                    Layout::Stills => RowKind::Wide,
+                },
+            });
+        }
+        rows
     }
 
     /// Draws the page on top of the history.
@@ -1014,50 +1600,50 @@ impl App {
         self.cards.clear();
         let mut rows = Vec::new();
         let mut header = Header::default();
-        let (mut title, mut scroll) = (String::new(), 0.0);
-        let page = self.history.last().map(|v| {
+        let (mut title, mut scroll, mut at) = (String::new(), 0.0, None);
+        let top = self.history.last().and_then(|v| {
             title = v.place.title();
-            scroll = v.scroll;
-            v.page.clone().unwrap_or_default()
+            (scroll, at) = (v.scroll, v.at);
+            v.page.as_ref()?.top.clone()
         });
-        let page = page.unwrap_or_default();
 
-        if let Some(top) = &page.top {
+        if let Some(top) = &top {
             header = self.header(top);
-            self.cards.push(Rc::default());
-            rows.push(CardRow { header: true, ..Default::default() });
-        }
-        for section in &page.sections {
-            let per_row = match section.layout {
-                Layout::Grid => self.columns,
-                _ => section.items.len().max(1),
-            };
-            let mut heading = section.title.as_str();
-            for chunk in section.items.chunks(per_row) {
-                let cards: Vec<Card> = chunk
-                    .iter()
-                    .enumerate()
-                    .map(|(column, item)| {
-                        let image = picture(item, section.layout);
-                        let ready = image.as_ref().and_then(|i| self.images.peek(i)).unwrap_or_default();
-                        if let Some(image) = image {
-                            self.slots.entry(image).or_default().push(Slot::Card(rows.len(), column));
-                        }
-                        self.items.insert(item.id.clone(), item.clone());
-                        card(item, section.layout, ready)
-                    })
-                    .collect();
-                let cards = Rc::new(VecModel::from(cards));
-                self.cards.push(cards.clone());
-                rows.push(CardRow {
-                    // Only over the first line of a grid.
-                    title: std::mem::take(&mut heading).into(),
-                    cards: cards.into(),
-                    wide: section.layout.is_wide(),
-                    header: false,
-                });
+            // It is there already, larger.
+            if matches!(top, Top::Title(..)) {
+                title.clear();
             }
         }
+        let at_home = self.is_at(&Place::Home);
+        let welcome = at_home && self.is_new();
+        if at_home && !welcome {
+            title = home::greeting();
+            rows.push(self.shortcut_row());
+        }
+        let seasons = self.seasons();
+        if let Some(row) = seasons.as_ref().and_then(|(names, chosen)| self.season_row(names, *chosen)) {
+            rows.push(row);
+        }
+        let mut sections = self.sections();
+        if let Some((_, chosen)) = seasons {
+            // Its name is on the button above.
+            sections = sections.into_iter().skip(chosen).take(1).map(|s| Section { title: String::new(), ..s }).collect();
+        }
+        if let Some(Top::Hero { item, .. }) = &top {
+            without_first(&mut sections, &item.id);
+        }
+        for section in &sections {
+            rows.extend(self.rows_of(section));
+        }
+        let first_row = if top.is_some() { -1 } else { 0 };
+        let (row, column) = at.unwrap_or((first_row, 0));
+        let row = row.clamp(first_row, (rows.len() as i32 - 1).max(first_row));
+        let last = usize::try_from(row).ok().and_then(|r| self.cards.get(r)).map_or(i32::MAX, |c| (c.row_count() as i32 - 1).max(0));
+        let services: Vec<_> = self.settings.shown_sites().into_iter().map(site_link).collect();
+        // The tiles of the first page: three ways to begin, the television and the sites.
+        let last = if welcome { 3 + services.len() as i32 } else { last };
+        let shown = sections.iter().map(|s| s.items.len()).sum();
+        self.show_shelf(shown);
         let can_go_back = self.history.len() > 1;
         let links = self.links();
         let web = self.site().is_some();
@@ -1065,12 +1651,11 @@ impl App {
         let is_search = |v: &Visit| matches!(v.place, Place::Search(_));
         let from_search = web && self.history.iter().rev().nth(1).is_some_and(is_search);
         let elsewhere: Vec<Link> = match self.history.last().is_some_and(is_search) {
-            true => Site::ALL.map(site_link).into(),
+            true => self.settings.shown_sites().into_iter().map(site_link).collect(),
             false => Vec::new(),
         };
         let signed_in = !self.sources.is_empty();
         let (jellyfin, plex) = (self.sources.jellyfin.is_some(), self.plex.is_some());
-        let first = self.history.last().is_some_and(|v| v.page.is_none());
         self.library(|l| {
             l.set_page_title(title.into());
             l.set_can_go_back(can_go_back);
@@ -1085,13 +1670,15 @@ impl App {
             l.set_signed_in(signed_in);
             l.set_jellyfin(jellyfin);
             l.set_plex(plex);
-            if first {
-                l.set_welcome(false);
-            }
+            l.set_welcome(welcome);
+            l.set_services(ModelRc::new(VecModel::from(services)));
             l.set_header(header);
             l.set_rows(ModelRc::new(VecModel::from(rows)));
             l.set_scroll(scroll);
+            l.set_at_row(row);
+            l.set_at_column(column.min(last));
         });
+        self.show_settings();
     }
 
     fn header(&mut self, top: &Top) -> Header {
@@ -1100,6 +1687,8 @@ impl App {
                 let year = item.production_year.map(|y| y.to_string());
                 let length = (item.kind != "Series" && item.duration() > 0.0).then(|| pages::clock(item.duration()));
                 Header {
+                    kind: HeaderKind::Title,
+                    icon: icon(item),
                     title: item.title().into(),
                     meta: year.into_iter().chain(length).collect::<Vec<_>>().join(" · ").into(),
                     overview: item.overview.as_deref().unwrap_or("").into(),
@@ -1132,8 +1721,11 @@ impl App {
             Top::Hero { item, .. } => large_picture(item),
         };
         if let Some(wanted) = wanted {
+            header.missing = self.images.has_failed(&wanted);
             header.image = self.images.want(self.sources.of(&wanted.image.item_id), &wanted).unwrap_or_default();
             self.slots.entry(wanted).or_default().push(Slot::Header);
+        } else {
+            header.missing = true;
         }
         header
     }
@@ -1174,6 +1766,7 @@ impl App {
                     if let Some(mut card) = cards.row_data(*column) {
                         if card.image != picture {
                             card.image = picture.clone();
+                            card.missing = false;
                             cards.set_row_data(*column, card);
                         }
                     }
@@ -1184,14 +1777,400 @@ impl App {
 
     /// Re-wraps grids when the window gets wider or narrower.
     pub fn set_width(&mut self, width: f32) {
-        let columns = columns_for(width);
-        if columns != self.columns {
-            self.columns = columns;
+        let (columns, channels) = (columns_for(width, POSTER), columns_for(width, CHANNEL));
+        if (columns, channels) != (self.columns, self.channel_columns) {
+            (self.columns, self.channel_columns) = (columns, channels);
+            self.library(|l| {
+                l.set_columns(columns as i32);
+                l.set_channel_columns(channels as i32);
+            });
             if !self.history.is_empty() {
                 self.keep_scroll();
                 self.show();
             }
         }
+    }
+
+    // ---- What a page shows ----
+
+    fn is_at(&self, place: &Place) -> bool {
+        self.history.last().is_some_and(|v| v.place == *place)
+    }
+
+    /// Back to the beginning of the page, for when something else is on it.
+    fn top(&mut self) {
+        if let Some(visit) = self.history.last_mut() {
+            (visit.scroll, visit.at) = (0.0, None);
+        }
+    }
+
+    /// The lines of the page on screen, as the user wants them.
+    fn sections(&self) -> Vec<Section> {
+        let Some(visit) = self.history.last() else { return Vec::new() };
+        let mut sections = visit.page.as_ref().map(|p| p.sections.clone()).unwrap_or_default();
+        match &visit.place {
+            Place::Tv => return self.tv.sections(&self.settings.tv_favourites, &self.settings.tv_last, self.channel_columns),
+            Place::Home => {
+                let items = self.tv.mine(&self.settings.tv_favourites, &self.settings.tv_last, self.channel_columns);
+                if !items.is_empty() {
+                    // Above what is new.
+                    let at = sections.iter().position(|s| s.title.starts_with(pages::NEWS)).unwrap_or(sections.len());
+                    sections.insert(at, Section { title: "Τα κανάλια σου".into(), layout: Layout::Channels, items });
+                }
+            }
+            Place::Folder(parent) => {
+                if let Some(shelf) = self.settings.shelves.get(&parent.id) {
+                    sections.iter_mut().for_each(|s| s.items = shelf::arranged(&s.items, shelf));
+                    sections.retain(|s| !s.items.is_empty());
+                }
+            }
+            Place::Search(term) => {
+                let items = self.tv.matching(term);
+                if !items.is_empty() {
+                    sections.push(Section { title: "Τηλεόραση".into(), layout: Layout::Channels, items });
+                }
+            }
+            _ => {}
+        }
+        // The sites come last, as their results are added below what is there.
+        sections.extend(visit.sites.found.iter().cloned());
+        sections
+    }
+
+    /// The names of the seasons, when a series is on screen, and the one to show.
+    fn seasons(&self) -> Option<(Vec<String>, usize)> {
+        let visit = self.history.last()?;
+        let page = visit.page.as_ref()?;
+        let Some(Top::Title(series, play)) = &page.top else { return None };
+        if series.kind != "Series" || page.sections.is_empty() {
+            return None;
+        }
+        let next = play.as_ref().and_then(|p| page.sections.iter().position(|s| s.items.iter().any(|e| e.id == p.item.id)));
+        let chosen = visit.season.or(next).unwrap_or(0).min(page.sections.len() - 1);
+        Some((page.sections.iter().map(|s| s.title.clone()).collect(), chosen))
+    }
+
+    fn season_row(&mut self, names: &[String], chosen: usize) -> Option<CardRow> {
+        let card = |(n, name): (usize, &String)| Card {
+            id: format!("{SEASON}{n}").into(),
+            title: name.as_str().into(),
+            played: n == chosen,
+            ..Default::default()
+        };
+        let cards = Rc::new(VecModel::from(names.iter().enumerate().map(card).collect::<Vec<_>>()));
+        self.cards.push(cards.clone());
+        Some(CardRow { kind: RowKind::Seasons, cards: cards.into(), ..Default::default() })
+    }
+
+    /// The library on screen with everything that it has.
+    fn shelf_items(&self) -> Option<(&str, Vec<Item>)> {
+        let visit = self.history.last()?;
+        let Place::Folder(parent) = &visit.place else { return None };
+        let sections = &visit.page.as_ref()?.sections;
+        // An empty folder can still be taken out of the bar.
+        if sections.is_empty() && folders::path(parent).is_none() {
+            return None;
+        }
+        Some((parent.id.as_str(), sections.iter().flat_map(|s| s.items.iter().cloned()).collect()))
+    }
+
+    /// The line above a library or above the channels. `shown`: how many cards there are.
+    fn show_shelf(&self, shown: usize) {
+        let (tv, mut count, mut empty) = (self.is_at(&Place::Tv), String::new(), "");
+        let names = |all: Vec<slint::SharedString>| ModelRc::new(VecModel::from(all));
+        let mut sortable = false;
+        let folder = self.folder().map(str::to_string);
+        let pinned = folder.as_ref().is_some_and(|f| self.settings.folders.iter().any(|p| folders::same(p, f)));
+        let choosing = self.is_at(&Place::Files);
+        if let Some((id, items)) = self.shelf_items() {
+            let shelf = self.settings.shelves.get(id).cloned().unwrap_or_default();
+            let (sorts, genres) = (shelf::sorts(&items), shelf::genres(&items));
+            let sort = sorts.iter().position(|s| *s == shelf.sort).unwrap_or(0) as i32;
+            let genre = genres.iter().position(|g| *g == shelf.genre).map_or(0, |n| n as i32 + 1);
+            sortable = true;
+            count = match (shown, items.len()) {
+                (1, 1) => "1 τίτλος".into(),
+                (n, all) if n == all => format!("{n} τίτλοι"),
+                (n, all) => format!("{n} από {all}"),
+            };
+            if folders::path_of(id).is_some() {
+                count = match items.iter().filter(|i| files::path(i).is_some()).count() {
+                    0 => String::new(),
+                    n => format!("{n} βίντεο"),
+                };
+            } else if shown == 0 {
+                empty = "Τίποτα δεν ταιριάζει με αυτά τα φίλτρα.";
+            }
+            self.library(|l| {
+                l.set_sorts(names(sorts.iter().map(|s| s.title().into()).collect()));
+                l.set_sort(sort);
+                l.set_genres(names([slint::SharedString::from("Όλα τα είδη")].into_iter().chain(genres.iter().map(Into::into)).collect()));
+                l.set_genre(genre);
+                l.set_unwatched(shelf.unwatched);
+            });
+        }
+        if tv {
+            let all = self.tv.len();
+            count = if self.tv.filter.trim().is_empty() { format!("{all} κανάλια") } else { format!("{shown} από {all}") };
+            if all == 0 {
+                count.clear();
+            }
+            empty = match shown {
+                0 if self.tv.loading => "Φορτώνουν τα κανάλια…",
+                0 if all == 0 => "Δεν βρέθηκαν κανάλια. Έλεγξε τη σύνδεση και πάτα «Ανανέωση».",
+                0 => "Κανένα κανάλι δεν ταιριάζει.",
+                _ => "",
+            };
+        }
+        self.library(|l| {
+            l.set_tv(tv);
+            l.set_tv_filter(self.tv.filter.as_str().into());
+            l.set_sortable(sortable);
+            l.set_folder(folder.is_some());
+            l.set_folder_pinned(pinned);
+            l.set_folders(choosing);
+            l.set_count(count.into());
+            l.set_empty_text(empty.into());
+        });
+    }
+
+    fn arrange(&mut self, sort: i32, genre: i32, unwatched: bool) {
+        let Some((id, items)) = self.shelf_items() else { return };
+        let at = |n: i32| usize::try_from(n).ok();
+        let sort = at(sort).and_then(|n| shelf::sorts(&items).get(n).copied()).unwrap_or_default();
+        let genre = at(genre - 1).and_then(|n| shelf::genres(&items).get(n).cloned()).unwrap_or_default();
+        let (id, shelf) = (id.to_string(), shelf::Shelf { sort, unwatched, genre });
+        if self.settings.shelves.get(&id).cloned().unwrap_or_default() == shelf {
+            return;
+        }
+        if shelf == Default::default() {
+            self.settings.shelves.remove(&id);
+        } else {
+            self.settings.shelves.insert(id, shelf);
+        }
+        self.settings.save();
+        self.top();
+        self.show();
+    }
+
+    fn miss_picture(&self, image: &Picture) {
+        for slot in self.slots.get(image).into_iter().flatten() {
+            match slot {
+                Slot::Header => self.library(|l| l.set_header(Header { missing: true, ..l.get_header() })),
+                Slot::Card(row, column) => {
+                    if let Some(card) = self.cards[*row].row_data(*column) {
+                        self.cards[*row].set_row_data(*column, Card { missing: true, ..card });
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Settings ----
+
+    /// Fills in the page with the settings, if that is what is shown.
+    fn show_settings(&self) {
+        let shown = self.is_at(&Place::Settings);
+        self.library(|l| l.set_settings(shown));
+        if !shown {
+            return;
+        }
+        let keys = store::subtitle_keys();
+        let hidden: Vec<_> = self.links().into_iter().filter(|l| l.hidden).collect();
+        let count = self.libraries().iter().filter(|v| self.settings.hidden.contains(&v.id)).count();
+        let services = Site::ALL.map(|s| Link { hidden: self.settings.sites_off.contains(s.id()), ..site_link(s) });
+        let lists: Vec<slint::SharedString> = self.settings.tv_lists.iter().map(Into::into).collect();
+        self.library(|l| {
+            l.set_user_name(self.settings.user_name.as_str().into());
+            l.set_server_url(self.settings.server.as_str().into());
+            l.set_plex_name(self.settings.plex_name.as_str().into());
+            l.set_has_gemini(store::gemini_key().is_some());
+            l.set_gemini_model(self.settings.gemini_model.as_str().into());
+            l.set_has_opensubtitles(!keys.opensubtitles.is_empty());
+            l.set_has_subdl(!keys.subdl.is_empty());
+            l.set_tv_lists(ModelRc::new(VecModel::from(lists)));
+            l.set_hidden_count(count as i32);
+            // The same buttons stay, so that the keyboard does not lose its place.
+            let there = l.get_all_services();
+            if there.row_count() == services.len() {
+                services.into_iter().enumerate().for_each(|(n, link)| there.set_row_data(n, link));
+            } else {
+                l.set_all_services(ModelRc::new(VecModel::from(services.to_vec())));
+            }
+            l.set_unlocked(self.unlocked);
+            l.set_hidden_links(ModelRc::new(VecModel::from(hidden)));
+            l.set_settings_problem(self.settings_problem.as_str().into());
+        });
+    }
+
+    fn keep_key(&mut self, id: &str, key: &str) {
+        let kept = match (id, key) {
+            ("gemini", "") => {
+                store::forget_gemini_key();
+                Ok(())
+            }
+            ("gemini", key) => store::save_gemini_key(key),
+            ("opensubtitles" | "subdl", key) => store::save_subtitle_key(id, key),
+            _ => return,
+        };
+        self.settings_problem = kept.err().map(|e| format!("Δεν άλλαξε το κλειδί: {e}")).unwrap_or_default();
+        self.show_settings();
+    }
+
+    // ---- Folders ----
+
+    /// The folder on screen.
+    fn folder(&self) -> Option<&str> {
+        match &self.history.last()?.place {
+            Place::Folder(item) => folders::path(item),
+            _ => None,
+        }
+    }
+
+    fn is_among_folders(&self) -> bool {
+        self.folder().is_some() || self.is_at(&Place::Files)
+    }
+
+    fn open_folder(&mut self, path: &str, add: bool, mpv: Option<&Mpv>) {
+        let Some(path) = folders::clean(path) else {
+            self.page_problem = Some(r"Γράψε όλη τη διαδρομή, π.χ. D:\Ταινίες ή \\nas\video.".into());
+            return self.settle();
+        };
+        if let Some(mpv) = mpv.filter(|_| files::is_video(Path::new(&path)) || discs::is_folder(Path::new(&path))) {
+            return self.open_file(mpv, &path, Vec::new());
+        }
+        // One that is in the bar is known by the name it has there.
+        let known = self.settings.folders.iter().find(|f| folders::same(f, &path)).cloned();
+        if add && known.is_none() {
+            self.settings.folders.push(path.clone());
+            self.settings.save();
+        }
+        self.visit(Place::Folder(folders::item(&known.unwrap_or(path))));
+    }
+
+    fn pin_folder(&mut self) {
+        let Some(path) = self.folder().map(str::to_string) else { return };
+        match self.settings.folders.iter().position(|f| folders::same(f, &path)) {
+            Some(n) => drop(self.settings.folders.remove(n)),
+            None => self.settings.folders.push(path),
+        }
+        self.settings.save();
+        self.keep_scroll();
+        self.show();
+    }
+
+    // ---- Television ----
+
+    fn ask_channels(&mut self, refresh: bool) {
+        self.tv.asked += 1;
+        self.tv.loading = true;
+        let (n, lists) = (self.tv.asked, self.settings.tv_lists.clone());
+        self.spawn(move |tx| drop(tx.send(Msg::Channels(n, kplayer_tv::channels(&lists, &store::tv_dir(), refresh)))));
+    }
+
+    /// They are read when the channels are next looked at.
+    fn lists_changed(&mut self) {
+        self.settings.save();
+        // Also overtakes an answer that is still on its way.
+        self.tv.asked += 1;
+        (self.tv.loading, self.tv.loaded) = (false, false);
+    }
+
+    fn mark_channel(&self, item: &Item, card: &mut Card) {
+        let Some(channel) = self.tv.find(&item.id) else { return };
+        card.star = self.settings.tv_favourites.contains(&channel.id);
+        card.badge = channel.quality.as_str().into();
+        card.note = tv::note(channel).into();
+        card.subtitle = channel.group.as_str().into();
+    }
+
+    fn toggle_star(&mut self, item: &str) {
+        let Some(id) = item.strip_prefix(tv::ID) else { return };
+        let favourites = &mut self.settings.tv_favourites;
+        match favourites.iter().position(|f| f == id) {
+            Some(n) => drop(favourites.remove(n)),
+            None => favourites.push(id.into()),
+        }
+        self.settings.save();
+        self.keep_scroll();
+        let rows = self.cards.len() as i32;
+        self.show();
+        // The favourites are above the rest, which may have moved; the keyboard stays on its channel.
+        let moved = self.cards.len() as i32 - rows;
+        self.library(|l| {
+            if l.get_at_row() >= 0 {
+                l.set_at_row((l.get_at_row() + moved).max(0));
+            }
+        });
+    }
+
+    fn set_live(&self, live: bool) {
+        if let Some(ui) = self.ui.upgrade() {
+            Player::get(&ui).set_live(live);
+        }
+    }
+
+    fn play_channel(&mut self, mpv: &Mpv, id: &str) {
+        let Some(channel) = self.tv.find(id).cloned() else { return };
+        self.finish(mpv);
+        self.start += 1;
+        self.waiting_subs.clear();
+        self.keep_translating = None;
+        let _ = mpv.set("http-header-fields", "");
+        // Nothing is looked for or brought back for a channel.
+        self.subs.play_file(&channel.url);
+        self.load_file(mpv, &["loadfile", &tv::address(&channel, false), "replace", "-1", &tv::options(&channel)]);
+        let now = Instant::now();
+        self.airing = Some(Airing { id: id.into(), since: now, tried: now, started: false, failed: false, again: false });
+        self.set_live(true);
+    }
+
+    /// Notes a channel once it plays, and gives up on one that does not.
+    fn watch_channel(&mut self, mpv: &Mpv) {
+        let Some(airing) = &mut self.airing else { return };
+        let gone = airing.failed || (mpv.get_bool("idle-active") == Some(true) && airing.tried.elapsed() > Duration::from_secs(1));
+        if gone && !airing.started && !airing.again {
+            (airing.again, airing.failed, airing.tried) = (true, false, Instant::now());
+            if let Some(channel) = self.tv.find(&airing.id) {
+                let _ = mpv.command(&["loadfile", &tv::address(channel, true), "replace", "-1", &tv::options(channel)]);
+            }
+        } else if !airing.started && !gone {
+            airing.started = mpv.get_f64("time-pos").is_some();
+            if airing.started {
+                let id = airing.id[tv::ID.len()..].to_string();
+                tv::note_watched(&mut self.settings.tv_last, &id);
+                self.settings.save();
+                self.keep_scroll();
+                self.show();
+                self.select_channel();
+            } else if airing.since.elapsed() > tv::START_WITHIN {
+                self.channel_failed();
+                self.finish(mpv);
+            }
+        } else if gone {
+            self.channel_failed();
+            self.stopped();
+        }
+    }
+
+    /// Leaves the keyboard on what is playing, in its group, for when the user comes back.
+    fn select_channel(&self) {
+        let Some(airing) = &self.airing else { return };
+        let place = |cards: &Rc<VecModel<Card>>| cards.iter().position(|c| c.id == airing.id);
+        let found = self.cards.iter().enumerate().rev().find_map(|(row, cards)| Some((row, place(cards)?)));
+        if let Some((row, column)) = found {
+            self.library(|l| {
+                l.set_at_row(row as i32);
+                l.set_at_column(column as i32);
+            });
+        }
+    }
+
+    /// The user did not stop it: says why it is not there.
+    fn channel_failed(&mut self) {
+        self.set_live(false);
+        let Some(airing) = self.airing.take() else { return };
+        self.say = self.tv.find(&airing.id).map(|c| tv::problem(c, airing.started));
     }
 
     /// The site that is open, if any.
@@ -1212,6 +2191,7 @@ impl App {
     pub fn arrange_web(&mut self, video: &slint::Window, controls: &ControlsWindow) {
         let library = Library::get(controls);
         let free = library.get_screen() == Screen::Browse && !Player::get(controls).get_has_file();
+        self.tend_finders(controls.window(), free);
         let wanted = self.site().filter(|_| free);
         // First the one that was left, so that the next one gets the keyboard.
         for web in self.webs.iter_mut().filter(|w| Some(w.site()) != wanted && w.is_visible()) {
@@ -1366,6 +2346,10 @@ impl App {
 
     /// Notes where the window is. It is saved when the program ends.
     pub fn note_window(&mut self, window: &slint::Window, link: &overlay::Link) {
+        // Whoever opens the window again may be someone else.
+        if self.unlocked && link.is_minimized() {
+            self.lock();
+        }
         if link.is_minimized() || window.is_fullscreen() {
             return;
         }
@@ -1398,8 +2382,17 @@ impl App {
         let _ = mpv.set("force-media-title", "");
         let path = files::full(path);
         let from = self.files.position(&path);
-        self.load_file(mpv, &["loadfile", &path, "replace", "-1", &format!("start={from}")]);
-        if !std::path::Path::new(&path).is_file() {
+        self.subs.play_file(&path);
+        let mut options = vec![format!("start={from}")];
+        let mut address = path.clone();
+        if let Some(disc) = discs::at(Path::new(&path)) {
+            let (opened, (name, value)) = disc.command();
+            address = opened;
+            options.push(tv::option(name, &value));
+            options.push(tv::option("force-media-title", files::item(Path::new(&path)).title()));
+        }
+        self.load_file(mpv, &["loadfile", &address, "replace", "-1", &options.join(",")]);
+        if !Path::new(&path).exists() {
             return;
         }
         let (n, current) = (self.start, path.clone());
@@ -1576,6 +2569,7 @@ impl App {
         let _ = mpv.set("http-header-fields", &client.media_header());
         let _ = mpv.set("force-media-title", &title);
         self.load_file(mpv, &["loadfile", &stream.url, "replace", "-1", &format!("start={from}")]);
+        self.subs.play_item(item);
         self.look_ahead(&client, item, &stream.media_source_id);
         self.now = Some(NowPlaying {
             client,
@@ -1596,6 +2590,7 @@ impl App {
     pub fn file_loaded(&mut self, mpv: &Mpv) {
         let subs = std::mem::take(&mut self.waiting_subs);
         self.add_subs(mpv, &subs);
+        self.subs.restore(mpv, !subs.is_empty());
         self.chapters = menus::chapters(mpv);
         if let Some(local) = &mut self.local {
             local.started = true;
@@ -1620,13 +2615,26 @@ impl App {
     }
 
     pub fn playback_failed(&mut self) {
+        // The next tick decides what to do about a channel.
+        if let Some(airing) = &mut self.airing {
+            airing.failed = true;
+            self.say = Some(String::new());
+            return;
+        }
         self.stopped();
     }
 
     fn stopped(&mut self) {
+        if self.airing.take().is_some() {
+            self.set_live(false);
+        }
         if let Some(local) = self.local.take().filter(|l| l.started) {
             self.files.note(&local.path, local.position, local.duration);
             self.files.save();
+            // They show how far each video was seen.
+            if self.is_among_folders() || self.is_at(&Place::Home) {
+                self.reload();
+            }
         }
         self.next = None;
         self.next_at = None;
@@ -1650,6 +2658,10 @@ impl App {
     /// Called about ten times a second.
     pub fn watch(&mut self, mpv: &Mpv) {
         self.watch_local(mpv);
+        self.watch_channel(mpv);
+        if let Some(text) = self.say.take() {
+            self.message(&text);
+        }
         let Some(mut now) = self.now.take() else { return };
         if now.started {
             // Stopped from outside, for example with the keyboard's stop key.
@@ -1702,11 +2714,23 @@ impl App {
     }
 }
 
-fn site_icon(site: Site) -> LinkIcon {
+/// Takes the first card away when the page already begins with the same thing.
+fn without_first(sections: &mut Vec<Section>, id: &str) {
+    if let Some(section) = sections.first_mut().filter(|s| s.items.first().is_some_and(|i| i.id == id)) {
+        section.items.remove(0);
+        if section.items.is_empty() {
+            sections.remove(0);
+        }
+    }
+}
+
+pub fn site_icon(site: Site) -> LinkIcon {
     match site {
         Site::Youtube => LinkIcon::Youtube,
         Site::Netflix => LinkIcon::Netflix,
         Site::Disney => LinkIcon::Disney,
+        Site::Prime => LinkIcon::Prime,
+        Site::Ertflix => LinkIcon::Ertflix,
         Site::Stremio => LinkIcon::Stremio,
     }
 }
@@ -1717,7 +2741,26 @@ fn site_link(site: Site) -> Link {
 
 #[cfg(test)]
 mod tests {
-    use super::columns_for;
+    use super::{CHANNEL, POSTER, Section, without_first};
+    use crate::pages::Layout;
+    use kplayer_jellyfin::Item;
+
+    fn columns_for(width: f32) -> usize {
+        super::columns_for(width, POSTER)
+    }
+
+    #[test]
+    fn what_is_on_top_is_not_repeated() {
+        let item = |id: &str| Item { id: id.into(), ..Default::default() };
+        let section = |ids: &[&str]| Section { title: String::new(), layout: Layout::Stills, items: ids.iter().map(|i| item(i)).collect() };
+        let mut sections = vec![section(&["a", "b"]), section(&["a"])];
+        without_first(&mut sections, "a");
+        assert_eq!(sections, [section(&["b"]), section(&["a"])]);
+        without_first(&mut sections, "a");
+        assert_eq!(sections.len(), 2);
+        without_first(&mut sections, "b");
+        assert_eq!(sections, [section(&["a"])]);
+    }
 
     #[test]
     fn fits_posters_to_width() {
@@ -1728,5 +2771,6 @@ mod tests {
         // The wide bar: 216 + 24 + 4 * 160 + 3 * 16 + 24 = 952.
         assert_eq!(columns_for(951.0), 3);
         assert_eq!(columns_for(952.0), 4);
+        assert_eq!(super::columns_for(952.0, CHANNEL), 3);
     }
 }

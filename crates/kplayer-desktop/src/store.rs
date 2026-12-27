@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, RandomState};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Trying the program out with a folder of its own must not touch the real keys.
 fn service() -> &'static str {
@@ -156,6 +156,23 @@ pub fn model_name(text: &str) -> String {
     if good { name.into() } else { GEMINI_MODEL.into() }
 }
 
+/// What a file of settings says. One that cannot be understood is put aside, as the next save would
+/// replace it.
+fn read(file: &Path) -> String {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) if serde_json::from_str::<Value>(&text).is_ok_and(|v| v.is_object()) => return text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return String::new(),
+        Ok(_) => "it is damaged".to_string(),
+        Err(e) => e.to_string(),
+    };
+    let aside = file.with_extension("damaged.json");
+    eprintln!("settings not read: {text}; kept as {}", aside.display());
+    if let Err(e) = std::fs::rename(file, aside) {
+        eprintln!("settings not kept: {e}");
+    }
+    String::new()
+}
+
 fn random_id() -> String {
     // RandomState is seeded from the operating system.
     let part = || RandomState::new().hash_one(std::time::SystemTime::now());
@@ -194,7 +211,7 @@ impl Settings {
     }
 
     pub fn load() -> Self {
-        let text = file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+        let text = file().map(|f| read(&f)).unwrap_or_default();
         let mut settings = Self::parse(&text);
         if settings.device_id.is_empty() {
             settings.device_id = random_id();
@@ -214,10 +231,8 @@ impl Settings {
             "shelves": self.shelves, "folders": self.folders, "tv_lists": self.tv_lists, "tv_favourites": self.tv_favourites, "tv_last": self.tv_last,
             "pin": self.pin, "pin_tries": self.pin_tries,
         });
-        let result = file().ok_or_else(|| std::io::Error::other("no APPDATA")).and_then(|f| {
-            std::fs::create_dir_all(f.parent().unwrap())?;
-            std::fs::write(f, format!("{text:#}"))
-        });
+        let result = file().ok_or_else(|| std::io::Error::other("no APPDATA"))
+            .and_then(|f| kplayer_translate::save(&f, format!("{text:#}").as_bytes()));
         if let Err(e) = result {
             eprintln!("settings not saved: {e}");
         }
@@ -299,6 +314,20 @@ mod tests {
         assert_eq!(Settings::parse(r#"{"tv_last":["a","b"]}"#).tv_last, ["a", "b"]);
         assert!(Settings::parse(r#"{"tv_lists":7,"shelves":[1]}"#).tv_lists.is_empty());
         assert_eq!(Settings::parse(r#"{"pin":"a:b","pin_tries":7}"#).pin_tries, 7);
+    }
+
+    #[test]
+    fn damaged_file_is_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("kplayer-store-test-{}", std::process::id()));
+        let (file, aside) = (dir.join("settings.json"), dir.join("settings.damaged.json"));
+        assert_eq!(read(&file), "");
+        kplayer_translate::save(&file, b"{\"server\":\"http://nas\"}").unwrap();
+        let good = (read(&file), file.exists(), aside.exists());
+        std::fs::write(&file, "{\"server\":\"ht").unwrap();
+        let bad = (read(&file), file.exists(), std::fs::read_to_string(&aside).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(good, ("{\"server\":\"http://nas\"}".into(), true, false));
+        assert_eq!(bad, (String::new(), false, "{\"server\":\"ht".into()));
     }
 
     #[test]

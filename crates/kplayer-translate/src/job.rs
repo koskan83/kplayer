@@ -4,6 +4,7 @@ use crate::subs::Cue;
 use crate::units::ends_sentence;
 use crate::{Engine, Problem};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -54,7 +55,11 @@ pub fn save(file: &Path, content: &[u8]) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let part = file.with_extension("part");
-    std::fs::write(&part, content)?;
+    let mut out = std::fs::File::create(&part)?;
+    out.write_all(content)?;
+    // Otherwise, after a power cut, the new name may lead to an empty file.
+    out.sync_all()?;
+    drop(out);
     std::fs::rename(part, file)
 }
 

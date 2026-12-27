@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the home screen of a TV shows: the icon, on 320x180. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="320dp" android:height="180dp" android:drawable="@drawable/icon_back" />
+    <item android:width="180dp" android:height="180dp" android:gravity="center" android:drawable="@drawable/icon_front" />
+</layer-list>

@@ -84,7 +84,7 @@ translated to Greek while you watch. Built with Rust, [Slint](https://slint.dev)
 
 ## Εγκατάσταση από τον κώδικα
 
-Δεν υπάρχει ακόμα έτοιμο πακέτο εγκατάστασης. Χρειάζονται:
+Χρειάζονται:
 
 - Windows 10 ή 11, 64-bit, με το WebView2 (υπάρχει ήδη στα Windows 11)
 - [Rust](https://rustup.rs) με τα Visual Studio Build Tools (C++)
@@ -102,6 +102,13 @@ cargo run --release -p kplayer-desktop
 ```
 
 Για να μεταφέρεις το πρόγραμμα αλλού, το `libmpv-2.dll` πρέπει να είναι δίπλα στο `kplayer-desktop.exe`.
+
+Για αρχείο εγκατάστασης (`dist\kplayer-setup-….exe`) χρειάζεται και το [NSIS 3](https://nsis.sourceforge.io). Βάζει το πρόγραμμα
+μόνο για τον χρήστη που το τρέχει, χωρίς διαχειριστή, και δεν θέλει Rust στον άλλο υπολογιστή:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File installer\build.ps1
+```
 
 Με το πρώτο άνοιγμα (της έκδοσης `--release`) το kplayer μπαίνει στο «Άνοιγμα με» των Windows για τα αρχεία βίντεο.
 Για να ανοίγουν πάντα με αυτό: δεξί κλικ σε ένα βίντεο → Άνοιγμα με → Επιλογή άλλης εφαρμογής → kplayer → Πάντα.

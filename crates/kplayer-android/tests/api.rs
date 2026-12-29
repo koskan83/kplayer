@@ -176,6 +176,13 @@ fn web() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
                 json!({ "metas": [{ "id": "tt8", "name": "The Matrix", "releaseInfo": "1999" }] }).to_string()
             } else if path.starts_with("/subtitles/") {
                 json!({ "subtitles": [{ "id": "1", "url": format!("{base}/a.srt"), "lang": "ell", "subtitleFileName": "Matrix.srt" }] }).to_string()
+            } else if path == "/releases" {
+                let sum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+                json!([{ "assets": [{
+                    "name": "kplayer-0.9.0.apk", "size": 3, "digest": format!("sha256:{sum}"), "browser_download_url": format!("{base}/app"),
+                }] }]).to_string()
+            } else if path == "/app" {
+                "abc".into()
             } else if path == "/a.srt" {
                 "1\n00:00:01,000 --> 00:00:02,000\nΓεια\n".into()
             } else {
@@ -228,4 +235,20 @@ fn lists_television() {
         }],
         "problems": ["Λίστα «such.m3u»: το αρχείο δεν ανοίγει."],
     }));
+}
+
+#[test]
+fn brings_a_newer_version() {
+    let app = app("update");
+    let (url, _) = web();
+    app.use_releases(&format!("{url}/releases"));
+    let look = |version: &str| ask(&app, json!({ "op": "update_look", "version": version }));
+    assert_eq!(look("0.8.0"), json!({ "version": "0.9.0", "size": 3 }));
+    let file = std::path::PathBuf::from(ask(&app, json!({ "op": "update_fetch" })).as_str().unwrap());
+    assert!(file.ends_with("updates/kplayer-0.9.0.apk") && std::fs::read_to_string(&file).unwrap() == "abc");
+    assert_eq!(ask(&app, json!({ "op": "update_progress" })), 1.0);
+    // Once it is installed, the file is not needed.
+    assert_eq!(look("0.9.0"), Value::Null);
+    assert!(!file.exists());
+    std::fs::remove_dir_all(file.parent().unwrap().parent().unwrap()).unwrap();
 }

@@ -106,6 +106,11 @@ class Store(context: Context) {
         get() = plain.getBoolean("small_window", false)
         set(value) = plain.edit { putBoolean("small_window", value) }
 
+    /** Looks for new versions by itself. */
+    var updates: Boolean
+        get() = plain.getBoolean("updates", true)
+        set(value) = plain.edit { putBoolean("updates", value) }
+
     /** Until the app ends: nobody wants yesterday's speed. */
     var speed = 1.0
 

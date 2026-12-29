@@ -5,5 +5,6 @@ edition = "2024"
 license = "GPL-3.0-only"
 
 [dependencies]
+serde_json = "1.0.157"
 sha2 = "0.11.3"
 ureq = { version = "3.6.0", features = ["json", "platform-verifier"] }

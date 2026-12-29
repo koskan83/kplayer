@@ -27,6 +27,7 @@ mod thumbs;
 mod titlebar;
 mod translation;
 mod tv;
+mod update;
 mod web;
 
 use app::{App, Msg};
@@ -289,6 +290,10 @@ fn connect_library(library: Library, tx: &Sender<Msg>) {
         on_add_list(list) => Msg::AddList(list.into());
         on_open_folder(path) => Msg::OpenFolder { path: path.into(), add: false };
         on_pin_folder() => Msg::PinFolder;
+        on_look_for_update() => Msg::LookForUpdate;
+        on_install_update() => Msg::InstallUpdate;
+        on_later_update() => Msg::LaterUpdate;
+        on_toggle_updates() => Msg::ToggleUpdates;
         on_remove_list(n) => Msg::RemoveList(n as usize);
     }
     let t = tx.clone();

@@ -35,6 +35,10 @@ fun SettingsView(app: AppState) {
         SubtitlesBox(app.store)
         TvBox(app)
         GeminiBox(app.store)
+        Box("Ενημερώσεις") {
+            var on by remember { mutableStateOf(app.store.updates) }
+            UpdateSettings(app.app.updates, on, { on = it; app.store.updates = it }, app::install)
+        }
         Text(
             "kplayer ${BuildVersion.name} · ελεύθερο λογισμικό, GPL-3.0, χωρίς καμία εγγύηση.\n" +
                 "Παίζει με το mpv. Δεν συνδέεται με το Jellyfin, το Plex, το YouTube, το Netflix, το Disney+, το Prime Video, το ERTFLIX, το Stremio ή την Google.",
@@ -229,7 +233,7 @@ fun GesturesBox(store: Store) = Box("Χειρισμός του player") {
 }
 
 @Composable
-private fun Switched(text: String, on: Boolean, change: (Boolean) -> Unit) =
+fun Switched(text: String, on: Boolean, change: (Boolean) -> Unit) =
     Row(Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = change), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         Text(text, Modifier.weight(1f))
         Switch(on, null)

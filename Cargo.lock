@@ -3085,6 +3085,7 @@ name = "kplayer-android"
 version = "0.1.0"
 dependencies = [
  "jni 0.22.5",
+ "kplayer-fetch",
  "kplayer-jellyfin",
  "kplayer-plex",
  "kplayer-subs",
@@ -3096,7 +3097,7 @@ dependencies = [
 
 [[package]]
 name = "kplayer-desktop"
-version = "0.1.0"
+version = "0.8.0"
 dependencies = [
  "embed-resource",
  "image",
@@ -3122,6 +3123,7 @@ dependencies = [
 name = "kplayer-fetch"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "sha2",
  "ureq",
 ]

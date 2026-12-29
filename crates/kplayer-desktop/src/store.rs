@@ -55,6 +55,8 @@ pub struct Settings {
     pub pin: String,
     /// Wrong ones since the last right one.
     pub pin_tries: u32,
+    /// Looks for a newer version when it starts, and downloads it.
+    pub updates: bool,
 }
 
 /// Where the window is when it does not fill the screen, in pixels.
@@ -202,6 +204,7 @@ impl Settings {
             hidden: BTreeSet::deserialize(&v["hidden"]).unwrap_or_default(),
             pin: get("pin"),
             pin_tries: v["pin_tries"].as_u64().map_or(0, |n| n.min(1000) as u32),
+            updates: v["updates"].as_bool().unwrap_or(true),
         }
     }
 
@@ -229,7 +232,7 @@ impl Settings {
             "volume": self.volume, "window": self.window, "maximized": self.maximized,
             "downloads": self.downloads, "sites": self.sites, "sites_off": self.sites_off, "hidden": self.hidden,
             "shelves": self.shelves, "folders": self.folders, "tv_lists": self.tv_lists, "tv_favourites": self.tv_favourites, "tv_last": self.tv_last,
-            "pin": self.pin, "pin_tries": self.pin_tries,
+            "pin": self.pin, "pin_tries": self.pin_tries, "updates": self.updates,
         });
         let result = file().ok_or_else(|| std::io::Error::other("no APPDATA"))
             .and_then(|f| kplayer_translate::save(&f, format!("{text:#}").as_bytes()));
@@ -314,6 +317,7 @@ mod tests {
         assert_eq!(Settings::parse(r#"{"tv_last":["a","b"]}"#).tv_last, ["a", "b"]);
         assert!(Settings::parse(r#"{"tv_lists":7,"shelves":[1]}"#).tv_lists.is_empty());
         assert_eq!(Settings::parse(r#"{"pin":"a:b","pin_tries":7}"#).pin_tries, 7);
+        assert!(Settings::parse("{}").updates && !Settings::parse(r#"{"updates":false}"#).updates);
     }
 
     #[test]

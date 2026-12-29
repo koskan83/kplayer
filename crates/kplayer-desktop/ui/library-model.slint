@@ -148,6 +148,15 @@ export global Library {
     in property <[Link]> services;
     in property <[Link]> all-services;
 
+    // This version, and a newer one that has been downloaded.
+    in property <string> version;
+    in property <string> update-version;
+    in property <string> update-text;
+    in property <bool> update-busy;
+    // The line about it is on screen.
+    in property <bool> update-offered;
+    in property <bool> updates-on;
+
     // The line about saving a video.
     in-out property <DownloadStage> download-stage;
     // There is a video on the page, or a list next to it.
@@ -211,6 +220,10 @@ export global Library {
     callback open-folder(string);
     callback pick-folder();
     callback pin-folder();
+    callback look-for-update();
+    callback install-update();
+    callback later-update();
+    callback toggle-updates();
 
     // The ways to begin, in the order they stand on the first page.
     public function begin(n: int) {

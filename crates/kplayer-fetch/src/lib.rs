@@ -1,5 +1,7 @@
 //! Web requests, and downloads that are only kept when their checksum is right.
 
+pub mod release;
+
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -68,11 +70,14 @@ fn receive(
         done += n as u64;
         progress(done);
     }
-    let found: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    if done > limit || found != sha256 {
+    if done > limit || hex(hash) != sha256 {
         return Err("το αρχείο δεν ήρθε σωστά".into());
     }
     file.sync_all().map_err(|e| e.to_string())
+}
+
+fn hex(hash: Sha256) -> String {
+    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]

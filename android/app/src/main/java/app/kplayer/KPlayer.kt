@@ -22,6 +22,8 @@ class KPlayer : Application() {
     /** Outlives the screens, so that the last report to a server is not lost. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
+    val updates = Updates(scope, { op, fields -> Core.ask(op, *fields) }) { costlyConnection(this) }
+
     /** One request at a time: a video has to be reported as stopped before the next one begins. */
     @OptIn(ExperimentalCoroutinesApi::class)
     val inOrder = Dispatchers.IO.limitedParallelism(1)

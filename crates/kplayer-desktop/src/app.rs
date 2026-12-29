@@ -20,6 +20,7 @@ use crate::live::Live;
 use crate::translation::{self, Translation, With};
 use crate::tv::{self, Airing, Tv};
 use crate::{Ask, Card, CardRow, ControlsWindow, DownloadStage, Header, HeaderKind, Library, Link, LinkIcon, Player, RowKind, Screen};
+use crate::update::{self, Updates};
 use crate::web::{self, Finder, Site, Web};
 use kplayer_jellyfin::{Device, Error, Item, Report, Result, Server, Session, Stream, Trickplay};
 use kplayer_mpv::Mpv;
@@ -118,6 +119,13 @@ pub enum Msg {
     DownloadFolder(String),
     ShowDownload,
     PlayDownload,
+    /// A newer version of the program.
+    LookForUpdate,
+    InstallUpdate,
+    /// Not now; it can still be installed from the settings.
+    LaterUpdate,
+    ToggleUpdates,
+    Update(update::Event),
     PlayNext,
     /// Make Greek subtitles, with the local model or with Gemini.
     Translate { local: bool },
@@ -249,6 +257,7 @@ pub struct App {
     /// Ticks until the next one is made; each holds up the window for a moment.
     find_in: u8,
     searches: u64,
+    updates: Updates,
     download: Option<Job>,
     /// Bumped with every download.
     downloads: u64,
@@ -453,6 +462,7 @@ impl App {
             finders: Vec::new(),
             find_in: 0,
             searches: 0,
+            updates: Updates::default(),
             download: None,
             downloads: 0,
             downloaded: Vec::new(),
@@ -489,6 +499,10 @@ impl App {
         };
         app.library(|l| l.set_server_url(app.settings.server.as_str().into()));
         app.show_download_folder();
+        if app.settings.updates && update::by_itself() {
+            app.updates.look(&app.tx);
+        }
+        app.show_updates();
         app.plex = app.settings.plex_session();
         let jellyfin = app.settings.session();
         if jellyfin.is_none() && app.plex.is_none() {
@@ -933,6 +947,30 @@ impl App {
                 }
             }
             Msg::Download(n, update) if n == self.downloads && self.download.is_some() => self.download_update(update),
+            Msg::LookForUpdate => {
+                self.updates.look(&self.tx);
+                self.show_updates();
+            }
+            Msg::Update(event) => {
+                let ready = matches!(event, update::Event::Ready(..));
+                self.updates.note(event);
+                self.show_updates();
+                if ready {
+                    self.library(|l| l.set_update_offered(true));
+                }
+            }
+            Msg::InstallUpdate => {
+                if self.updates.install() {
+                    let _ = slint::quit_event_loop();
+                }
+                self.show_updates();
+            }
+            Msg::LaterUpdate => self.library(|l| l.set_update_offered(false)),
+            Msg::ToggleUpdates => {
+                self.settings.updates = !self.settings.updates;
+                self.settings.save();
+                self.show_updates();
+            }
             Msg::Stop => {
                 // Also forgets a video that is still being looked up.
                 self.start += 1;
@@ -2009,6 +2047,16 @@ impl App {
             l.set_unlocked(self.unlocked);
             l.set_hidden_links(ModelRc::new(VecModel::from(hidden)));
             l.set_settings_problem(self.settings_problem.as_str().into());
+        });
+    }
+
+    fn show_updates(&self) {
+        self.library(|l| {
+            l.set_version(update::VERSION.into());
+            l.set_update_version(self.updates.version().into());
+            l.set_update_text(self.updates.text.as_str().into());
+            l.set_update_busy(self.updates.busy);
+            l.set_updates_on(self.settings.updates);
         });
     }
 

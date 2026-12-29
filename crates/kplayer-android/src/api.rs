@@ -2,6 +2,7 @@ use crate::extras;
 use crate::pages::{self, Layout, Page, Place, Play, Top};
 use crate::sources::{Client, Sources};
 use crate::translation::{Source, Translation};
+use kplayer_fetch::release::{self, ANDROID, RELEASES, Release};
 use kplayer_jellyfin::{Device, Error, Item, Report, Server, Session, Stream};
 use kplayer_plex::{Account, PLEX_TV, Pin};
 use kplayer_subs::{Found, Sites};
@@ -9,7 +10,9 @@ use kplayer_tv::BuiltIn;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
+use std::time::Duration;
 
 /// What the user reads, and whether Jellyfin wants a new sign-in.
 struct Problem {
@@ -33,6 +36,10 @@ impl From<pages::Failure> for Problem {
     fn from(f: pages::Failure) -> Self {
         Self { signed_out: f.jellyfin && f.error == Error::Unauthorized, text: f.error.to_string() }
     }
+}
+
+fn plain(text: String) -> Problem {
+    Problem { text, signed_out: false }
 }
 
 type Answer = Result<Value, Problem>;
@@ -62,6 +69,11 @@ pub struct App {
     /// Of the last search.
     subtitles: Mutex<Vec<Found>>,
     tv_lists: Mutex<Vec<BuiltIn>>,
+    releases_url: Mutex<String>,
+    /// The newer version of the app that was found.
+    update: Mutex<Option<Release>>,
+    /// Bytes of it that are here.
+    update_done: AtomicU64,
 }
 
 fn text<'a>(v: &'a Value, field: &str) -> &'a str {
@@ -142,12 +154,20 @@ impl App {
             subtitle_sites: Mutex::default(),
             subtitles: Mutex::default(),
             tv_lists: Mutex::new(kplayer_tv::built_in()),
+            releases_url: Mutex::new(RELEASES.into()),
+            update: Mutex::default(),
+            update_done: AtomicU64::default(),
         }
     }
 
     /// For tests: a stand-in for plex.tv.
     pub fn use_plex(&self, url: &str) {
         *self.plex_url.lock().unwrap() = url.into();
+    }
+
+    /// For tests: a stand-in for GitHub.
+    pub fn use_releases(&self, url: &str) {
+        *self.releases_url.lock().unwrap() = url.into();
     }
 
     /// For tests: stand-ins for the sites with subtitles.
@@ -238,6 +258,28 @@ impl App {
                 let public = self.tv_lists.lock().unwrap().clone();
                 let answer = kplayer_tv::channels_from(&public, &own, &self.data.join("tv"), r["refresh"] == true);
                 Ok(extras::channels_json(&answer))
+            }
+            "update_look" => {
+                let agent = kplayer_fetch::agent(Some(Duration::from_secs(30)));
+                let address = self.releases_url.lock().unwrap().clone();
+                let found = release::newer(&agent, &address, ANDROID, text(r, "version")).map_err(plain)?;
+                if found.is_none() {
+                    release::tidy(&self.data.join("updates"), None);
+                }
+                let answer = found.as_ref().map_or(Value::Null, |f| json!({ "version": f.version, "size": f.size }));
+                *self.update.lock().unwrap() = found;
+                Ok(answer)
+            }
+            "update_fetch" => {
+                let found = self.update.lock().unwrap().clone().ok_or("Κάνε ξανά έλεγχο για νέα έκδοση.")?;
+                self.update_done.store(0, Ordering::Relaxed);
+                let note = |bytes| self.update_done.store(bytes, Ordering::Relaxed);
+                let file = found.fetch(&kplayer_fetch::agent(None), &self.data.join("updates"), &AtomicBool::new(false), note);
+                Ok(json!(file.map_err(plain)?))
+            }
+            "update_progress" => {
+                let size = self.update.lock().unwrap().as_ref().map_or(1, |u| u.size);
+                Ok(json!(self.update_done.load(Ordering::Relaxed) as f64 / size as f64))
             }
             op => Err(Problem { text: format!("unknown request: {op}"), signed_out: false }),
         }

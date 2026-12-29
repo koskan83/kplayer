@@ -579,6 +579,16 @@ export component LibraryView inherits Rectangle {
                         }
                     }
                     if Library.download-stage != DownloadStage.none: DownloadStrip { }
+                    if Library.update-offered && Library.update-version != "" && !Library.web && !Library.settings: Rectangle {
+                        height: 48px;
+                        background: #17324d;
+                        HorizontalLayout {
+                            padding-left: 24px; padding-right: 24px; padding-top: 6px; padding-bottom: 6px; spacing: 12px;
+                            Text { text: "Η έκδοση " + Library.update-version + " του kplayer είναι έτοιμη."; color: white; font-size: 14px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 60px; }
+                            Action { primary: true; text: "Εγκατάσταση"; accessible-label: "Εγκατάσταση νέας έκδοσης και άνοιγμα ξανά"; clicked => { Library.install-update(); } }
+                            Action { text: "Αργότερα"; clicked => { Library.later-update(); } }
+                        }
+                    }
                     if Library.web && Library.status == "": Text { text: "Ανοίγει το " + Library.page-title + "…"; color: #ffffffa0; font-size: 15px; horizontal-alignment: center; vertical-alignment: center; vertical-stretch: 1; }
                     if Library.sortable: Shelf { }
                     if Library.tv: Tuner { }

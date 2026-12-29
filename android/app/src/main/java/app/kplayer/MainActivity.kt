@@ -1,6 +1,8 @@
 package app.kplayer
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.ViewGroup
@@ -33,6 +35,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import org.json.JSONArray
+import java.io.File
 
 /** Everything that the bar leads to. */
 sealed interface Tab {
@@ -195,6 +198,15 @@ class AppState(val activity: MainActivity) {
     /** Episodes and things already begun play at once; the rest have a page of their own. */
     fun choose(item: Item, wide: Boolean) = if (item.playable && wide) play(item) else open(item)
 
+    fun install(file: String) {
+        // Some TV boxes have nothing that could do it.
+        try {
+            activity.startActivity(installer(activity, File(file)))
+        } catch (e: ActivityNotFoundException) {
+            notice = "Η συσκευή δεν μπορεί να εγκαταστήσει τη νέα έκδοση από εδώ."
+        }
+    }
+
     fun play(item: Item) = play(Watch.Remote(item.id, item.full))
 
     fun play(what: Watch) {
@@ -224,6 +236,9 @@ class MainActivity : ComponentActivity() {
         // Positions have changed if something was watched.
         state.fresh++
         state.tv.again()
+        // A build for trying things out is not replaced.
+        val trial = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        if (state.store.updates && !trial) state.app.updates.lookByItself()
     }
 
     override fun onPause() {
@@ -346,7 +361,10 @@ private fun Shell(state: AppState) {
     val content: @Composable (Modifier) -> Unit = { place ->
         Box(place.focusRequester(inside).onFocusChanged { insideHas = it.hasFocus }.focusGroup()) {
             when (val tab = state.tab) {
-                Tab.Home -> Library(state)
+                Tab.Home -> Column {
+                    UpdateLine(state.app.updates, state::install)
+                    Library(state)
+                }
                 Tab.Device -> DeviceVideos(state)
                 Tab.Network -> Column {
                     if (state.network.way.isEmpty()) HiddenButton(hiddenThings(state), state.lock, Modifier.padding(horizontal = 16.dp))

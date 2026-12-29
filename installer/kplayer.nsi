@@ -3,6 +3,10 @@ Unicode true
 ManifestDPIAware true
 !include MUI2.nsh
 !include FileFunc.nsh
+!include Sections.nsh
+
+; Started by kplayer itself, with /S /UPDATE: waits for it to end, and opens it again.
+Var Updating
 
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\kplayer"
 !define EXE "kplayer-desktop.exe"
@@ -33,6 +37,7 @@ VIAddVersionKey "LegalCopyright" "GPL-3.0"
 
 ; A program that is running cannot be replaced or deleted.
 !macro WaitUntilClosed
+  StrCpy $1 0
   ${Do}
     ${IfNot} ${FileExists} "$INSTDIR\${EXE}"
       ${Break}
@@ -42,6 +47,12 @@ VIAddVersionKey "LegalCopyright" "GPL-3.0"
     ${IfNot} ${Errors}
       FileClose $0
       ${Break}
+    ${EndIf}
+    ${If} $Updating == 1
+    ${AndIf} $1 < 60
+      IntOp $1 $1 + 1
+      Sleep 500
+      ${Continue}
     ${EndIf}
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Το kplayer είναι ανοιχτό. Κλείσε το και πάτησε «Επανάληψη»." /SD IDCANCEL IDRETRY +2
     Abort
@@ -82,6 +93,26 @@ SectionEnd
 Section "Συντόμευση στην επιφάνεια εργασίας" Desktop
   CreateShortcut "$DESKTOP\kplayer.lnk" "$INSTDIR\${EXE}"
 SectionEnd
+
+Section "-open"
+  ${If} $Updating == 1
+    Exec '"$INSTDIR\${EXE}"'
+  ${EndIf}
+SectionEnd
+
+Function .onInit
+  StrCpy $Updating 0
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  ${IfNot} ${Errors}
+    StrCpy $Updating 1
+    ; One that the user has deleted does not come back.
+    ${IfNot} ${FileExists} "$DESKTOP\kplayer.lnk"
+      !insertmacro UnselectSection ${Desktop}
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
 
 ; Settings, saved positions and keys stay, for the next time.
 Section "Uninstall"

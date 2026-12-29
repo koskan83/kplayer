@@ -168,6 +168,22 @@ export component SettingsView inherits ScrollView {
             }
         }
         Group {
+            title: "Ενημερώσεις";
+            HorizontalLayout {
+                height: 36px;
+                spacing: 8px;
+                Name { text: "kplayer " + Library.version; }
+                if Library.update-version != "": Action { primary: true; text: "Εγκατάσταση της " + Library.update-version; clicked => { Library.install-update(); } }
+                if Library.update-version == "" && !Library.update-busy: Action { text: "Έλεγχος τώρα"; accessible-label: "Έλεγχος για νέα έκδοση"; clicked => { Library.look-for-update(); } }
+            }
+            if Library.update-text != "": Line { text: Library.update-text; }
+            HorizontalLayout {
+                alignment: start;
+                Choice { text: "Αυτόματα, όταν ανοίγει το kplayer"; chosen: Library.updates-on; clicked => { Library.toggle-updates(); } }
+            }
+            Line { text: "Ο έλεγχος και η λήψη γίνονται από το GitHub. Η εγκατάσταση γίνεται μόνο όταν την πατήσεις."; color: #ffffff90; font-size: 13px; }
+        }
+        Group {
             title: "Κρυμμένες βιβλιοθήκες";
             if Library.hidden-count == 0: Line { text: "Δεν έχεις κρύψει καμία. Για να κρύψεις μία, πάτα το μάτι δίπλα στο όνομά της στην αριστερή μπάρα."; }
             if Library.hidden-count > 0: HorizontalLayout {

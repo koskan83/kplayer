@@ -18,11 +18,11 @@ enum class Site(val title: String, val icon: Int, val home: String, val desktop:
     /** Where it shows whether the user is signed in, without telling it what is searched for. */
     val door get() = if (this == Disney) "https://www.disneyplus.com/browse/home" else home
 
-    /** The script that types the words of a search, where the site has no address for one. */
-    val searchScript get() = when (this) {
-        Disney -> "search_disney.js"
-        Ertflix -> "search_ertflix.js"
-        else -> null
+    /** Scripts for its pages: they type the words of a search, where the site has no address for one, and fit them to touch. */
+    val scripts get() = when (this) {
+        Disney -> listOf("search_disney.js")
+        Ertflix -> listOf("touch_ertflix.js", "search_ertflix.js")
+        else -> emptyList()
     }
 
     /** The page with what the site finds. */

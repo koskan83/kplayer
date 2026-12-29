@@ -107,6 +107,11 @@ class PlayerRulesTest {
         assertEquals("Κομμάτι 3", name("", ""))
     }
 
+    @Test fun waitsOnlyForSubtitlesOfThisDevice() {
+        assertEquals(listOf("sub-add", "/a.srt", "select", "A", "el"), addingSubtitle("/a.srt", true, "A", "el").toList())
+        assertEquals(listOf("async", "sub-add", "http://s/a.srt", "auto", "A", "el"), addingSubtitle("http://s/a.srt", false, "A", "el").toList())
+    }
+
     @Test fun readsSubtitles() {
         val answer = readSubs(JSONObject("""{"title":"Dune 2021","found":[{"provider":"subdl","id":"a","name":"Dune.1080p","language":"el","exact":true},{"id":""}],"problems":["SubDL: λάθος κλειδί"]}"""))
         assertEquals(listOf(SubFound("subdl", "a", "Dune.1080p", "el", true)), answer.found)

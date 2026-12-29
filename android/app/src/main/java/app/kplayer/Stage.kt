@@ -63,7 +63,7 @@ class Hud {
     /** In a small window over other apps there is room only for the picture. */
     var small by mutableStateOf(false)
     /** The last press came from keys, so something has to have the focus. */
-    var byKeys by mutableStateOf(false)
+    var byKeys by mutableStateOf(byRemote)
     /** Goes up with every press, so that the controls stay a little longer. */
     var pressed by mutableIntStateOf(0)
     /** Where the video was, and where the finger would take it. */

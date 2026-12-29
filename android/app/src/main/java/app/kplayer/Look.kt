@@ -3,6 +3,9 @@ package app.kplayer
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.material.ripple.RippleAlpha
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -22,6 +25,11 @@ val Raised = Color(0xFF1A1E27)
 val Accent = Color(0xFF4DA3FF)
 val Faint = Color(0xFFA4ABB8)
 
+/** Buttons draw their focus by themselves, too faintly for a TV. */
+@OptIn(ExperimentalMaterial3Api::class)
+private val farRipple = RippleConfiguration(Color.White, RippleAlpha(draggedAlpha = 0.4f, focusedAlpha = 0.42f, hoveredAlpha = 0.1f, pressedAlpha = 0.6f))
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Look(content: @Composable () -> Unit) = MaterialTheme(
     colorScheme = darkColorScheme(
@@ -30,7 +38,10 @@ fun Look(content: @Composable () -> Unit) = MaterialTheme(
         surfaceContainer = Raised, surfaceContainerHigh = Raised, surfaceContainerHighest = Color(0xFF262B37),
         secondaryContainer = Color(0xFF24344A), onSecondaryContainer = Color.White, outline = Color(0xFF4A5263),
     ),
-    content = { Surface(color = Ground, content = content) },
+    content = {
+        val seen = @Composable { Surface(color = Ground, content = content) }
+        if (byRemote) CompositionLocalProvider(LocalIndication provides Frame, LocalRippleConfiguration provides farRipple, content = seen) else seen()
+    },
 )
 
 @Composable

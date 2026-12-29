@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.ViewGroup
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.webkit.CookieManager
 import androidx.activity.ComponentActivity
@@ -12,6 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -21,10 +23,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import org.json.JSONArray
 
 /** Everything that the bar leads to. */
@@ -72,6 +79,16 @@ class AppState(val activity: MainActivity) {
     var tab by mutableStateOf<Tab>(Tab.Home)
     val tv = Tv(store) { op, fields -> Core.askObject(op, *fields) }
     val network = Network(store)
+    /** The button of the open tab: the way back to the menu, with a remote. */
+    val menu = FocusRequester()
+    /** The page came from the menu, which keeps the focus. */
+    var fromMenu = false
+    /** Of the page on screen. */
+    val trail get() = when (tab) {
+        Tab.Home -> pages.last().trail
+        Tab.Network -> network.way.lastOrNull()?.trail
+        else -> null
+    }
     val pages = mutableStateListOf(Shown(Place.Home))
     /** Changes when what is on screen should be asked for again. */
     var fresh by mutableIntStateOf(0)
@@ -190,6 +207,8 @@ class AppState(val activity: MainActivity) {
 class MainActivity : ComponentActivity() {
     private lateinit var state: AppState
     private val sites = mutableStateMapOf<Site, SitePage>()
+    private val pointer by lazy { Pointer(this) }
+    private var backHeld = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -209,6 +228,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        pointer.rest()
         sites.values.forEach { it.rest() }
         CookieManager.getInstance().flush()
     }
@@ -218,6 +238,48 @@ class MainActivity : ComponentActivity() {
         state.lock.closed = {}
         state.pages.forEach { it.search?.stop() }
         sites.values.forEach { it.view.destroy() }
+    }
+
+    /** From a page of a site to the buttons of the app. */
+    fun toMenu() {
+        pointer.rest()
+        (state.tab as? Tab.Web)?.let { sites[it.site]?.leave() }
+        runCatching { state.menu.requestFocus() }
+    }
+
+    /** The menu has the focus now. */
+    fun inMenu() {
+        pointer.rest()
+        (state.tab as? Tab.Web)?.let { sites[it.site]?.focused = false }
+        state.trail?.wanted = false
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val page = (state.tab as? Tab.Web)?.let { sites[it.site] }
+        if (!byRemote || page == null) return super.dispatchKeyEvent(event)
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+            // Held: out at once, however many pages have been opened.
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                if (event.repeatCount == 0) backHeld = false
+                else if (!backHeld) {
+                    backHeld = true
+                    toMenu()
+                }
+            }
+            return if (backHeld) true else super.dispatchKeyEvent(event)
+        }
+        if (page.fills && !pointer.visible && page.playerKey(event)) return true
+        if (!page.pointed || page.outside != null) return super.dispatchKeyEvent(event)
+        return pointer.key(event, page.surface) { key ->
+            if (page.fills) return@key false
+            if (key == KeyEvent.KEYCODE_DPAD_LEFT) toMenu()
+            else page.whenAtTop(pointer.place(page.surface)) {
+                pointer.rest()
+                page.leave()
+                runCatching { page.bar.requestFocus() }
+            }
+            key == KeyEvent.KEYCODE_DPAD_LEFT
+        } || super.dispatchKeyEvent(event)
     }
 
     /** The page of a site, sent to an address if there is one. */
@@ -248,11 +310,41 @@ private fun Shell(state: AppState) {
         state.activity.window.setFlags(if (state.lock.open) secure else 0, secure)
     }
     val sideways = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    var inMenu by remember { mutableStateOf(false) }
     BackHandler(state.tab == Tab.Home && state.pages.size > 1) { state.back() }
     BackHandler(state.tab == Tab.Network) { if (state.network.way.isEmpty()) state.tab = Tab.Home else state.network.back() }
     BackHandler(state.tab == Tab.Device || state.tab == Tab.Tv || state.tab == Tab.Settings) { state.tab = Tab.Home }
+    // With a remote the first step out of a tab is the menu.
+    val deeper = state.tab == Tab.Home && state.pages.size > 1 || state.tab == Tab.Network && state.network.way.isNotEmpty()
+    BackHandler(byRemote && !inMenu && !deeper) { runCatching { state.menu.requestFocus() } }
+    BackHandler(byRemote && inMenu && state.tab != Tab.Home) {
+        state.fromMenu = true
+        state.tab = Tab.Home
+    }
+    val inside = remember { FocusRequester() }
+    var insideHas by remember { mutableStateOf(false) }
+    if (byRemote) {
+        LaunchedEffect(Unit) { state.menu.take() }
+        var first by remember { mutableStateOf(true) }
+        // What had the focus is gone together with its page.
+        LaunchedEffect(state.tab, state.pages.last(), state.network.way.lastOrNull()) {
+            val site = (state.tab as? Tab.Web)?.site
+            val stay = first || state.fromMenu && site == null
+            first = false
+            state.fromMenu = false
+            if (stay) return@LaunchedEffect
+            state.trail?.wanted = true
+            // What the page wants to have the focus comes before its first button.
+            delay(150)
+            repeat(20) {
+                if (insideHas) return@LaunchedEffect
+                runCatching { (if (site != null) state.activity.site(site).web else inside).requestFocus() }
+                delay(100)
+            }
+        }
+    }
     val content: @Composable (Modifier) -> Unit = { place ->
-        Box(place) {
+        Box(place.focusRequester(inside).onFocusChanged { insideHas = it.hasFocus }.focusGroup()) {
             when (val tab = state.tab) {
                 Tab.Home -> Library(state)
                 Tab.Device -> DeviceVideos(state)
@@ -266,20 +358,26 @@ private fun Shell(state: AppState) {
                     // Made after this frame: a page changes what is on screen while it is being made.
                     var page by remember(tab) { mutableStateOf<SitePage?>(null) }
                     LaunchedEffect(tab) { page = state.activity.site(tab.site) }
-                    page?.let { SiteView(it) { state.tab = Tab.Home } }
+                    page?.let { SiteView(it, !inMenu) { if (byRemote) state.activity.toMenu() else state.tab = Tab.Home } }
                 }
             }
         }
     }
     val inset = Modifier.fillMaxSize().background(Ground).safeDrawingPadding()
+    // Coming from the side leads to the open tab, not to whichever is nearest.
+    val rail = if (!byRemote) Modifier else Modifier.onFocusChanged {
+        inMenu = it.hasFocus
+        if (inMenu) state.activity.inMenu()
+    }
+        .focusProperties { onEnter = { state.menu.requestFocus() } }.focusGroup()
     if (sideways) Row(inset) {
-        Column(Modifier.width(92.dp).fillMaxHeight().background(Raised).verticalScroll(rememberScrollState())) {
+        Column(rail.width(92.dp).fillMaxHeight().background(Raised).verticalScroll(rememberScrollState())) {
             tabs.filter(state::shows).forEach { TabButton(state, it, Modifier.fillMaxWidth()) }
         }
         content(Modifier.weight(1f).fillMaxHeight())
     } else Column(inset) {
         content(Modifier.weight(1f).fillMaxWidth())
-        Row(Modifier.fillMaxWidth().background(Raised).horizontalScroll(rememberScrollState())) {
+        Row(rail.fillMaxWidth().background(Raised).horizontalScroll(rememberScrollState())) {
             tabs.filter(state::shows).forEach { TabButton(state, it, Modifier.widthIn(min = 76.dp)) }
         }
     }
@@ -291,12 +389,16 @@ private fun TabButton(state: AppState, tab: Tab, modifier: Modifier) {
     val title = if (tab == Tab.Home) state.library else tab.title
     val icon = if (tab == Tab.Home && state.library == "Plex") R.drawable.plex else tab.icon
     val press = {
+        val before = Triple(state.tab, state.pages.last(), state.network.way.lastOrNull())
         // Pressing it again leads back to its beginning.
         if (on && tab == Tab.Network) state.network.way.clear()
         if (on && tab == Tab.Home) while (state.pages.size > 1) state.back()
         state.tab = tab
+        // Pressing the open site again leads into its page.
+        if (byRemote && on && tab is Tab.Web) runCatching { state.activity.site(tab.site).web.requestFocus() }
+        state.fromMenu = before != Triple(state.tab, state.pages.last(), state.network.way.lastOrNull())
     }
-    Column(modifier.clickable(onClick = press).padding(horizontal = 6.dp, vertical = 8.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
+    Column((if (on) modifier.focusRequester(state.menu) else modifier).clickable(onClick = press).padding(horizontal = 6.dp, vertical = 8.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
         Box(Modifier.clip(MaterialTheme.shapes.large).background(if (on) Accent.copy(alpha = 0.25f) else Raised).padding(horizontal = 14.dp, vertical = 3.dp)) {
             Glyph(icon, null, tint = if (on) Accent else Faint)
         }

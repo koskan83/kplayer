@@ -88,7 +88,7 @@ suspend fun findOnSite(activity: MainActivity, site: Site, term: String): List<F
             }
         }
         atStart(view, site, "window.ipc = { postMessage: (text) => kplayer.postMessage(text) };")
-        site.searchScript?.let { atStart(view, site, script(activity, it)) }
+        site.scripts.forEach { atStart(view, site, script(activity, it)) }
         atStart(view, site, "(${script(activity, "sites.js").trim().trimEnd(';')})(true, ${site.open});")
         view.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =

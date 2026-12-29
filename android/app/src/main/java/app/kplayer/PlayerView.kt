@@ -46,6 +46,8 @@ fun PlayerView(stage: Stage) {
     val (player, hud) = stage.player to stage.hud
     /** Where the finger is on the time line. */
     var dragged by remember { mutableStateOf<Float?>(null) }
+    // With keys the first step back takes only the buttons away.
+    BackHandler(hud.byKeys && hud.controls && player != null && !player.paused && !player.ended) { hud.controls = false }
     BackHandler(hud.panel != null) { hud.panel = hud.panel?.from }
     BackHandler(hud.help) { hud.help = false }
     BackHandler(hud.locked) {
@@ -194,7 +196,7 @@ private fun Locked(stage: Stage) {
                 { stage.lock(false) }, Modifier.align(Alignment.CenterStart).safeDrawingPadding().padding(start = 24.dp).size(56.dp).focusRequester(focus),
                 colors = IconButtonDefaults.filledIconButtonColors(containerColor = Dim),
             ) { Glyph(R.drawable.lock, "Ξεκλείδωμα") }
-            LaunchedEffect(Unit) { if (hud.byKeys) focus.requestFocus() }
+            LaunchedEffect(Unit) { if (hud.byKeys) focus.take() }
         }
     }
 }
@@ -248,7 +250,9 @@ private fun Following(stage: Stage, next: Watch, alone: Boolean, modifier: Modif
             Text(if (called) "Επόμενο" else "Επόμενο σε $left", color = Accent, style = MaterialTheme.typography.labelLarge)
             Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button({ stage.begin(next) }) { Text("Αναπαραγωγή") }
+                val focus = remember { FocusRequester() }
+                LaunchedEffect(next) { if (stage.hud.byKeys) focus.take() }
+                Button({ stage.begin(next) }, Modifier.focusRequester(focus)) { Text("Αναπαραγωγή") }
                 if (!called) TextButton({ called = true }) { Text("Άκυρο") }
             }
         }

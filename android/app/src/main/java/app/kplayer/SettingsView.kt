@@ -89,11 +89,11 @@ private fun State(work: Work) {
 
 @Composable
 private fun Field(value: String, label: String, change: (String) -> Unit, secret: Boolean = false, type: KeyboardType = KeyboardType.Text) =
-    OutlinedTextField(
-        value, change, Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true,
+    Typing(Modifier.fillMaxWidth()) { place -> OutlinedTextField(
+        value, change, place.fillMaxWidth(), label = { Text(label) }, singleLine = true,
         visualTransformation = if (secret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
         keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else type, autoCorrectEnabled = false),
-    )
+    ) }
 
 /** Asks every few seconds until the user has approved the code somewhere else. */
 @Composable

@@ -25,7 +25,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
 
-private class Pretend(override var watch: Watch?) : Stage {
+class Pretend(override var watch: Watch?) : Stage {
     override val store = Store(RuntimeEnvironment.getApplication())
     override val player = Player(null)
     override val hud = Hud()

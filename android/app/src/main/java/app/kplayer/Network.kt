@@ -13,6 +13,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -31,6 +32,7 @@ import kotlinx.coroutines.withContext
 class Stop(val place: NetPlace, val address: String) {
     var inside by mutableStateOf<Inside?>(null)
     var problem by mutableStateOf<String?>(null)
+    val trail = Trail()
 }
 
 /** The places of the network that the user has added, and the way to the folder on screen. */
@@ -75,7 +77,12 @@ private fun megabytes(bytes: Long) =
 @Composable
 fun NetworkView(net: Network, store: Store, hidden: Set<String>, out: Set<String>, fresh: Int, hide: (String) -> Unit, play: (Watch) -> Unit) {
     val stop = net.way.lastOrNull()
-    if (stop == null) Places(net, store.lock, hidden, out, hide) else key(stop) { FolderView(net, store, stop, fresh, play) }
+    if (stop == null) Places(net, store.lock, hidden, out, hide) else {
+        val kept = rememberSaveableStateHolder()
+        kept.SaveableStateProvider("${net.way.size} ${stop.address}") {
+            CompositionLocalProvider(LocalTrail provides stop.trail) { key(stop) { FolderView(net, store, stop, fresh, play) } }
+        }
+    }
 }
 
 @Composable
@@ -94,15 +101,15 @@ private fun Places(net: Network, lock: Lock, hidden: Set<String>, out: Set<Strin
         else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(seen, { it.address }) { place ->
                 Surface(color = Raised, shape = MaterialTheme.shapes.large) {
-                    Column(Modifier.fillMaxWidth().clickable { net.open(place) }.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(Modifier.fillMaxWidth().clickable { net.open(place) }.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Glyph(R.drawable.network, null, tint = Accent)
                             Column {
                                 Text(place.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(place.address.trimEnd('/'), color = Faint, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
-                        Row {
+                        Row(Modifier.padding(start = 16.dp, end = 8.dp, bottom = 4.dp)) {
                             TextButton({ editing = place }) { Text("Αλλαγή") }
                             HideButton(lock, place.address in hidden) { hide(place.address) }
                         }
@@ -173,11 +180,11 @@ private fun PlaceDialog(net: Network, before: NetPlace?, removed: () -> Unit, cl
 private fun host(address: String) = address.substringAfter("://").substringBefore('/')
 
 @Composable
-private fun Line(value: String, label: String, type: KeyboardType = KeyboardType.Text, change: (String) -> Unit) = OutlinedTextField(
-    value, change, Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true,
+private fun Line(value: String, label: String, type: KeyboardType = KeyboardType.Text, change: (String) -> Unit) = Typing(Modifier.fillMaxWidth()) { place -> OutlinedTextField(
+    value, change, place.fillMaxWidth(), label = { Text(label) }, singleLine = true,
     visualTransformation = if (type == KeyboardType.Password) PasswordVisualTransformation() else VisualTransformation.None,
     keyboardOptions = KeyboardOptions(keyboardType = type, autoCorrectEnabled = false),
-)
+) }
 
 @Composable
 private fun FolderView(net: Network, store: Store, stop: Stop, fresh: Int, play: (Watch) -> Unit) {
@@ -201,7 +208,7 @@ private fun FolderView(net: Network, store: Store, stop: Stop, fresh: Int, play:
                 items(inside.folders, { it.address }) { folder ->
                     Surface(color = Raised, shape = MaterialTheme.shapes.medium) {
                         Row(
-                            Modifier.fillMaxWidth().clickable { net.open(stop.place, folder.address) }.padding(horizontal = 14.dp, vertical = 16.dp),
+                            Modifier.remembered(folder.address, folder == inside.folders.first()).fillMaxWidth().clickable { net.open(stop.place, folder.address) }.padding(horizontal = 14.dp, vertical = 16.dp),
                             Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
                         ) {
                             Glyph(R.drawable.folder, null, tint = Accent)
@@ -215,7 +222,7 @@ private fun FolderView(net: Network, store: Store, stop: Stop, fresh: Int, play:
                 items(inside.videos, { it.address }) { video ->
                     val at = remember(fresh, video) { store.position(video.address) }
                     val about = if (at > 0) "Συνέχεια από ${clock(at)}" else megabytes(video.size)
-                    Card(video.title, about, true, 0f, Modifier, { play(Watch.Network(stop.place, video, inside.videos)) }) { place ->
+                    Card(video.title, about, true, 0f, Modifier.remembered(video.address, inside.folders.isEmpty() && video == inside.videos.first()), { play(Watch.Network(stop.place, video, inside.videos)) }) { place ->
                         Picture("network ${video.address} ${video.changed}", place, video.title) { Smb.picture(context, stop.place, video) }
                     }
                 }

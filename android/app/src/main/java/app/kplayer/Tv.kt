@@ -2,6 +2,7 @@ package app.kplayer
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -141,13 +142,13 @@ fun TvView(tv: Tv, play: (Watch.Channel) -> Unit) {
     LaunchedEffect(tv) { tv.load() }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                term, { term = it }, Modifier.weight(1f), singleLine = true, shape = MaterialTheme.shapes.extraLarge,
+            Typing(Modifier.weight(1f)) { place -> OutlinedTextField(
+                term, { term = it }, place.fillMaxWidth(), singleLine = true, shape = MaterialTheme.shapes.extraLarge,
                 placeholder = { Text("Αναζήτηση καναλιού") },
                 leadingIcon = { Glyph(R.drawable.search, null, tint = Faint) },
                 trailingIcon = { if (term.isNotEmpty()) IconButton({ term = "" }) { Glyph(R.drawable.close, "Καθαρισμός", tint = Faint) } },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions { keyboard?.hide() },
-            )
+            ) }
             IconButton({ scope.launch { tv.load(true) } }, enabled = !tv.busy) { Glyph(R.drawable.reload, "Ανανέωση καναλιών") }
         }
         if (tv.busy && tv.channels.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
@@ -167,6 +168,7 @@ fun TvView(tv: Tv, play: (Watch.Channel) -> Unit) {
                         items(groups) { FilterChip(group == it, { group = it }, { Text(it) }) }
                     }
                 }
+                if (byRemote) item(span = { GridItemSpan(maxLineSpan) }) { Text("Κράτα πατημένο το OK σε ένα κανάλι για τα αγαπημένα.", color = Faint, style = MaterialTheme.typography.bodySmall) }
                 for (text in tv.problems) item(span = { GridItemSpan(maxLineSpan) }) { Text(text, color = MaterialTheme.colorScheme.error) }
                 if (sections.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Text("Κανένα κανάλι με αυτό το όνομα.", color = Faint) }
                 for ((title, inside) in sections) {
@@ -186,7 +188,9 @@ fun TvView(tv: Tv, play: (Watch.Channel) -> Unit) {
 @Composable
 fun ChannelCard(channel: Channel, liked: Boolean, like: (() -> Unit)?, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val context = LocalContext.current
-    Column(modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick)) {
+    // With a remote the star cannot be reached inside the card.
+    val press = if (byRemote && like != null) Modifier.combinedClickable(onLongClickLabel = "Αγαπημένο", onLongClick = like, onClick = onClick) else Modifier.clickable(onClick = onClick)
+    Column(modifier.clip(RoundedCornerShape(10.dp)).then(press)) {
         Box(Modifier.fillMaxWidth().aspectRatio(16 / 9f).clip(RoundedCornerShape(10.dp))) {
             // Most logos are made for something brighter than our ground.
             Picture(
@@ -194,7 +198,8 @@ fun ChannelCard(channel: Channel, liked: Boolean, like: (() -> Unit)?, modifier:
                 channel.logo?.let { address -> { logo(context, address) } },
             )
             if (channel.quality.isNotEmpty()) Badge(channel.quality, Modifier.align(Alignment.BottomEnd))
-            if (like != null) IconButton(like, Modifier.align(Alignment.TopEnd)) {
+            if (byRemote) { if (liked) Glyph(R.drawable.star_on, "Αγαπημένο", Modifier.align(Alignment.TopEnd).padding(8.dp).size(20.dp), Color(0xFFFFC857)) }
+            else if (like != null) IconButton(like, Modifier.align(Alignment.TopEnd)) {
                 Glyph(if (liked) R.drawable.star_on else R.drawable.star, if (liked) "Αφαίρεση από τα αγαπημένα" else "Στα αγαπημένα", Modifier.size(20.dp), if (liked) Color(0xFFFFC857) else Faint)
             }
         }

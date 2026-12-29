@@ -35,6 +35,11 @@ private val pictureCodecs = setOf("hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subt
 fun isGreek(language: String) = language.lowercase() in setOf("el", "ell", "gre", "gr") || language.startsWith("el-")
 private fun isEnglish(language: String) = language.lowercase() in setOf("en", "eng") || language.startsWith("en-")
 
+fun addingSubtitle(file: String, select: Boolean, title: String, language: String): Array<String> {
+    val add = arrayOf("sub-add", file, if (select) "select" else "auto", title, language)
+    return if ("://" in file) arrayOf("async", *add) else add
+}
+
 /** Which subtitle to translate: the one on screen, else English, else any other text. */
 fun chooseToTranslate(subs: List<Track>): Result<Int> {
     fun usable(t: Track) = t.codec !in pictureCodecs && !isGreek(t.language)
@@ -50,14 +55,19 @@ private fun createMpv(context: Context, certificates: File?, subScale: Float): M
     val home = File(context.filesDir, "mpv").apply { mkdirs() }
     // Subtitles without a font of their own need one with Greek letters.
     val font = File(home, "subfont.ttf")
-    val system = listOf("Roboto-Regular.ttf", "NotoSans-Regular.ttf", "DroidSans.ttf").map { File("/system/fonts", it) }
-    if (!font.exists()) system.firstOrNull { it.canRead() }?.copyTo(font)
+    val system = listOf("Roboto-Regular.ttf" to "Roboto", "NotoSans-Regular.ttf" to "Noto Sans", "DroidSans.ttf" to "Droid Sans")
+        .map { (file, family) -> File("/system/fonts", file) to family }.firstOrNull { it.first.canRead() }
+    if (!font.exists()) system?.first?.copyTo(font)
+    // Asked for by name: otherwise mpv takes any font of the system, also a narrow one or one without Greek.
+    val family = system?.second ?: "sans-serif"
     val mpv = MPVLib.create(context) ?: throw Problem("Ο player δεν ξεκίνησε.")
     val options = listOf(
         "config" to "no", "config-dir" to home.path, "sub-fonts-dir" to home.path, "osd-fonts-dir" to home.path,
+        "sub-font" to family, "osd-font" to family,
         "vo" to "gpu", "gpu-context" to "android", "opengl-es" to "yes",
         "hwdec" to "mediacodec,mediacodec-copy", "ao" to "audiotrack,opensles",
         "force-window" to "no", "idle" to "yes", "keep-open" to "yes", "volume-max" to "130", "osd-level" to "0", "input-default-bindings" to "no",
+        "reset-on-next-file" to "sub-delay,audio-delay",
         "slang" to "el,ell,gre,gr,en,eng", "sub-codepage" to "cp1253", "sub-scale" to "$subScale",
         "demuxer-max-bytes" to "64MiB", "demuxer-max-back-bytes" to "32MiB",
         "tls-verify" to "yes", "tls-ca-file" to (certificates?.path ?: ""), "ytdl" to "no",
@@ -170,8 +180,8 @@ class Player(private val mpv: MPVLib?) : MPVLib.EventObserver, SurfaceHolder.Cal
     }
     fun set(name: String, value: String) = use { setPropertyString(name, value) }
     fun number(name: String) = use { getPropertyDouble(name) } ?: 0.0
-    fun addSubtitle(file: String, select: Boolean, title: String, language: String) =
-        use { command(arrayOf("sub-add", file, if (select) "select" else "auto", title, language)) }
+    /** One from a server is not waited for: until it arrives the whole app would stand still. */
+    fun addSubtitle(file: String, select: Boolean, title: String, language: String) = use { command(addingSubtitle(file, select, title, language)) }
 
     fun reloadSubtitle(track: Track) = use { command(arrayOf("sub-reload", track.id)) }
 

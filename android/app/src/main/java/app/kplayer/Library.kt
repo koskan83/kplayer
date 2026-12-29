@@ -14,6 +14,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,11 +41,21 @@ class Shown(val place: Place) {
     var problem by mutableStateOf<Problem?>(null)
     /** Asks everywhere at once; only for a search. */
     var search: Search? = null
+    val trail = Trail()
 }
 
 @Composable
 fun Library(app: AppState) {
     val shown = app.pages.last()
+    // Pages below the open one keep how far they were scrolled.
+    val kept = rememberSaveableStateHolder()
+    kept.SaveableStateProvider("${app.pages.size} ${shown.place}") {
+        CompositionLocalProvider(LocalTrail provides shown.trail) { LibraryPage(app, shown) }
+    }
+}
+
+@Composable
+private fun LibraryPage(app: AppState, shown: Shown) {
     (shown.place as? Place.Search)?.let { place ->
         val search = remember(shown) { shown.search ?: Search(app, place.term).also { shown.search = it } }
         Column(Modifier.fillMaxSize()) {
@@ -103,8 +114,8 @@ private fun Heading(app: AppState, place: Place) {
                 HideButton(app.lock, place.id in app.hiddenLibraries) { app.back(); app.toggleLibrary(place.id) }
             }
         } else {
-            OutlinedTextField(
-                term, { term = it }, Modifier.fillMaxWidth(), singleLine = true, shape = MaterialTheme.shapes.extraLarge,
+            Typing(Modifier.fillMaxWidth()) { place -> OutlinedTextField(
+                term, { term = it }, place.fillMaxWidth(), singleLine = true, shape = MaterialTheme.shapes.extraLarge,
                 placeholder = { Text("Αναζήτηση παντού") },
                 leadingIcon = { Glyph(R.drawable.search, null, tint = Faint) },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -112,7 +123,7 @@ private fun Heading(app: AppState, place: Place) {
                     keyboard?.hide()
                     if (term.isNotBlank()) app.search(term.trim())
                 }),
-            )
+            ) }
         }
     }
 }
@@ -146,10 +157,10 @@ private fun PageView(app: AppState, page: Page, problems: List<String>) {
             if (section.title.isNotEmpty()) item(span = all) {
                 Text(section.title, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             }
-            if (section.grid) items(if (folder) arranged(section.items, order, unseen) else section.items, { it.id }) { ItemCard(app, it, false, Modifier) }
+            if (section.grid) items(if (folder) arranged(section.items, order, unseen) else section.items, { it.id }) { ItemCard(app, it, false, Modifier.remembered("${section.title} ${it.id}")) }
             else item(span = all) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(section.items) { ItemCard(app, it, section.wide, Modifier.width(if (section.wide) 208.dp else 116.dp)) }
+                    items(section.items) { ItemCard(app, it, section.wide, Modifier.remembered("${section.title} ${it.id}").width(if (section.wide) 208.dp else 116.dp)) }
                 }
             }
         }
@@ -185,7 +196,7 @@ private fun TopView(app: AppState, top: Top) {
                 Text(it, maxLines = if (top.why == null) 12 else 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                top.play?.let { play -> Button({ app.play(play.item) }) { Text(play.text) } }
+                top.play?.let { play -> Button({ app.play(play.item) }, Modifier.remembered("play", app.pages.size > 1)) { Text(play.text) } }
                 top.more?.let { id -> OutlinedButton({ app.open(id, top.item.series ?: top.item.title) }) { Text("Περισσότερα") } }
             }
         }

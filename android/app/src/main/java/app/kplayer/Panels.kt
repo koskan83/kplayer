@@ -4,6 +4,11 @@ import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
@@ -38,7 +43,9 @@ fun Side(stage: Stage, player: Player, panel: Panel) = BoxWithConstraints(Modifi
                 IconButton({ hud.panel = null }) { Glyph(R.drawable.close, "Κλείσιμο", tint = Faint) }
             }
             key(panel) {
-                Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 16.dp), Arrangement.spacedBy(6.dp)) {
+                val focus = remember { FocusRequester() }
+                LaunchedEffect(Unit) { if (hud.byKeys) focus.take() }
+                Column(Modifier.focusRequester(focus).focusGroup().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 16.dp), Arrangement.spacedBy(6.dp)) {
                     when (panel) {
                         Panel.Subtitles -> Subtitles(stage, player)
                         Panel.Find -> Find(stage)
@@ -56,8 +63,8 @@ fun Side(stage: Stage, player: Player, panel: Panel) = BoxWithConstraints(Modifi
 
 @Composable
 private fun Choice(text: String, on: Boolean, onClick: () -> Unit) =
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        RadioButton(on, onClick)
+    Row(Modifier.fillMaxWidth().selectable(on, role = Role.RadioButton, onClick = onClick).heightIn(min = 48.dp).padding(horizontal = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        RadioButton(on, null)
         Text(text, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 
@@ -112,11 +119,11 @@ private fun Subtitles(stage: Stage, player: Player) {
 private fun Find(stage: Stage) {
     val find = stage.finding
     LaunchedEffect(find) { if (find.answer == null && !find.busy) find.search() }
-    OutlinedTextField(
-        find.title, find::type, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Τίτλος") },
+    Typing(Modifier.fillMaxWidth()) { place -> OutlinedTextField(
+        find.title, find::type, place.fillMaxWidth(), singleLine = true, label = { Text("Τίτλος") },
         trailingIcon = { IconButton(find::search) { Glyph(R.drawable.search, "Αναζήτηση") } },
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions { find.search() },
-    )
+    ) }
     if (find.busy) {
         LinearProgressIndicator(Modifier.fillMaxWidth())
         Text("Ψάχνει…", color = Faint)
@@ -155,7 +162,7 @@ private fun Speed(stage: Stage) {
         stage.speed(speed)
     }
     Steps(speedText(speed), { change(speed - 0.05) }, { change(speed + 0.05) })
-    Slider(speed.toFloat(), { change(it.toDouble()) }, Modifier.semantics { contentDescription = "Ταχύτητα" }, valueRange = SPEED_LEAST.toFloat()..SPEED_MOST.toFloat())
+    Slider(speed.toFloat(), { change(it.toDouble()) }, Modifier.letsGo { forward -> change(speed + if (forward) 0.05 else -0.05) }.semantics { contentDescription = "Ταχύτητα" }, valueRange = SPEED_LEAST.toFloat()..SPEED_MOST.toFloat())
     @OptIn(ExperimentalLayoutApi::class)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (s in listOf(0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0)) FilterChip(speed == s, { change(s) }, { Text(speedText(s)) })
@@ -180,7 +187,7 @@ private fun More(stage: Stage, player: Player) {
         stage.usualBrightness()
         hud.panel = null
     }
-    Entry(R.drawable.help, "Χειρισμός με τα δάχτυλα") {
+    if (!byRemote) Entry(R.drawable.help, "Χειρισμός με τα δάχτυλα") {
         hud.panel = null
         hud.help = true
     }

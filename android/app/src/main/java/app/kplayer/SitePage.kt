@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.view.View
+import android.view.KeyEvent
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.*
@@ -17,6 +18,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
@@ -58,7 +64,7 @@ class SitePage(private val activity: MainActivity, val site: Site, start: String
 
     init {
         introduce()
-        site.searchScript?.let { atStart(view, site, script(activity, it)) }
+        site.scripts.forEach { atStart(view, site, script(activity, it)) }
         view.loadUrl(start)
     }
 
@@ -87,6 +93,48 @@ class SitePage(private val activity: MainActivity, val site: Site, start: String
     }
 
     fun wake() = view.onResume()
+
+    /** The buttons above the page. */
+    val bar = FocusRequester()
+    /** The page itself. */
+    val web = FocusRequester()
+    /** The arrows are for the page, and not for the buttons around it. */
+    var focused = false
+    val pointed get() = focused || fills
+    /** A video has the whole screen. */
+    val fills get() = full != null
+    /** What is touched now. */
+    val surface: View get() = full ?: view
+
+    /** The menu gets the arrows. */
+    fun leave() {
+        if (full != null) leaveFull?.onCustomViewHidden()
+        focused = false
+        view.clearFocus()
+    }
+
+    /** With a video on the whole screen, and no pointer: arrows go back and forward, OK pauses. */
+    fun playerKey(event: KeyEvent): Boolean {
+        val what = when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> "v.paused ? v.play() : v.pause()"
+            KeyEvent.KEYCODE_DPAD_LEFT -> "v.currentTime -= 10"
+            KeyEvent.KEYCODE_DPAD_RIGHT -> "v.currentTime += 10"
+            // These bring the pointer.
+            else -> return false
+        }
+        // The player of Netflix stops with an error if anyone else moves its video, but it knows the arrows.
+        if (site == Site.Netflix && "currentTime" in what) return view.dispatchKeyEvent(event).let { true }
+        if (event.action == KeyEvent.ACTION_DOWN) view.evaluateJavascript(
+            "(() => { const all = [...document.querySelectorAll('video')]; const v = all.find(v => !v.paused) || all.find(v => v.readyState > 1); if (v) { $what } })()", null,
+        )
+        return true
+    }
+
+    /** Asks the page itself: many scroll something inside them. */
+    fun whenAtTop(at: Pair<Float, Float>, then: () -> Unit) = view.evaluateJavascript(
+        "(() => { if (scrollY > 0) return false; for (let e = document.elementFromPoint(innerWidth * ${at.first}, innerHeight * ${at.second}); e; e = e.parentElement) " +
+            "if (e.scrollTop > 0) return false; return true })()",
+    ) { if (it == "true") then() }
 
     /** Whether there was something to go back from. */
     fun back(): Boolean {
@@ -169,17 +217,21 @@ fun MainActivity.immerse(on: Boolean) {
 }
 
 @Composable
-fun SiteView(page: SitePage, leave: () -> Unit) {
-    BackHandler { if (!page.back()) leave() }
+fun SiteView(page: SitePage, inside: Boolean, leave: () -> Unit) {
+    BackHandler(inside || !byRemote) { if (!page.back()) leave() }
     DisposableEffect(page) {
         page.wake()
-        onDispose { page.rest() }
+        onDispose {
+            page.focused = false
+            page.rest()
+        }
     }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.focusRequester(page.bar).onFocusChanged { if (it.hasFocus) page.focused = false }.focusGroup().fillMaxWidth().height(44.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton({ page.view.goBack() }, enabled = page.canGoBack) { Glyph(R.drawable.back, "Πίσω", tint = LocalContentColor.current) }
             IconButton({ page.view.loadUrl(page.site.home) }) { Glyph(page.site.icon, "Αρχή του ${page.site.title}") }
             Text(page.site.title, Modifier.weight(1f).padding(start = 4.dp), style = MaterialTheme.typography.titleMedium)
+            if (byRemote) Text("Κράτα το Πίσω για το μενού", Modifier.padding(end = 8.dp), color = Faint, style = MaterialTheme.typography.bodySmall)
             if (page.site.desktop) FilterChip(page.desktop, { page.switchDesktop() }, { Text("Μορφή υπολογιστή") })
             IconButton({ page.view.reload() }) { Glyph(R.drawable.reload, "Ανανέωση") }
         }
@@ -191,7 +243,8 @@ fun SiteView(page: SitePage, leave: () -> Unit) {
             }
         }
         key(page) {
-            AndroidView({ page.view.also { (it.parent as? ViewGroup)?.removeView(it) } }, Modifier.fillMaxSize())
+            val web = @Composable { AndroidView({ page.view.also { (it.parent as? ViewGroup)?.removeView(it) } }, Modifier.fillMaxSize()) }
+            if (byRemote) Box(Modifier.fillMaxSize().focusRequester(page.web).onFocusChanged { if (it.hasFocus) page.focused = true }.focusable()) { web() } else web()
         }
     }
     page.outside?.let { url ->

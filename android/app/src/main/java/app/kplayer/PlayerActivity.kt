@@ -556,7 +556,7 @@ class PlayerActivity : ComponentActivity(), Stage {
             return true
         }
         if (key in listOf(KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE)) return super.dispatchKeyEvent(event)
-        val act = actOf(key, hud.controls || hud.locked, hud.panel != null || hud.locked, live)
+        val act = actOf(key, hud.controls || hud.locked || player?.ended == true && !live && following != null, hud.panel != null || hud.locked, live)
         if (act != null) {
             if (down && (event.repeatCount == 0 || act == Act.Back || act == Act.Forward)) act(act)
             return true

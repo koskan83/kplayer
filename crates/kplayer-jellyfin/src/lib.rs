@@ -91,6 +91,16 @@ pub fn header_safe(s: &str) -> String {
     s.chars().filter(|c| c.is_ascii_graphic() && *c != '"' && *c != ',' || *c == ' ').collect()
 }
 
+/// In what format to ask for a subtitle file. The server sends pictures as they are, and writes
+/// text only in some formats; for any other it would answer with an error.
+fn subtitle_format(codec: Option<&str>) -> &str {
+    match codec {
+        Some(c) if ["ass", "ssa", "vtt", "webvtt", "ttml"].iter().any(|k| c.eq_ignore_ascii_case(k)) => c,
+        Some(c) if ["pgs", "sup", "dvdsub", "dvd_sub", "dvbsub", "dvb_sub", "vobsub"].iter().any(|k| c.to_ascii_lowercase().contains(k)) => c,
+        _ => "srt",
+    }
+}
+
 fn read<T: DeserializeOwned>(mut response: ureq::http::Response<ureq::Body>) -> Result<T> {
     check(&response)?;
     Ok(response.body_mut().with_config().limit(MAX_JSON).read_json()?)
@@ -340,10 +350,7 @@ impl Client {
             .iter()
             .filter(|s| s.kind == "Subtitle" && s.is_external)
             .map(|s| {
-                let format = match s.codec.as_deref() {
-                    Some("subrip") | None => "srt",
-                    Some(codec) => codec,
-                };
+                let format = subtitle_format(s.codec.as_deref());
                 Subtitle {
                     url: format!("{base}/Videos/{item_id}/{}/Subtitles/{}/Stream.{format}", source.id, s.index),
                     title: s.display_title.clone().unwrap_or_default(),
@@ -415,6 +422,14 @@ mod tests {
         assert_eq!(candidate_urls("nas/jellyfin")[1], "http://nas:8096/jellyfin");
         assert_eq!(candidate_urls("http://nas:1234/"), ["http://nas:1234"]);
         assert!(candidate_urls("  ").is_empty());
+    }
+
+    #[test]
+    fn asks_for_subtitles_the_server_can_write() {
+        for (codec, format) in [("subrip", "srt"), ("ass", "ass"), ("webvtt", "webvtt"), ("PGSSUB", "PGSSUB"), ("dvd_subtitle", "dvd_subtitle"), ("microdvd", "srt"), ("sami", "srt")] {
+            assert_eq!(subtitle_format(Some(codec)), format);
+        }
+        assert_eq!(subtitle_format(None), "srt");
     }
 
     #[test]

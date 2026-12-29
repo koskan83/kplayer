@@ -529,6 +529,10 @@ impl Control {
         self.show(&if audio { format!("Ήχος: {}", row.text) } else { format!("Υπότιτλοι: {}", row.text) });
     }
 
+    pub fn is_on_top(&self) -> bool {
+        self.state.borrow().on_top
+    }
+
     fn toggle_on_top(&self) {
         let on = !self.state.borrow().on_top;
         self.state.borrow_mut().on_top = on;

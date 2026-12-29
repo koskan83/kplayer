@@ -439,6 +439,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let Some(link) = &mut link else { return };
         link.sync();
+        link.keep_in_front(control.is_on_top());
         if !mpv_started {
             mpv_started = true;
             match start_mpv(link.video_handle()) {

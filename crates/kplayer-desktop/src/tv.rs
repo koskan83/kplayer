@@ -108,9 +108,10 @@ pub fn option(name: &str, value: &str) -> String {
     format!("{name}=%{}%{value}", value.len())
 }
 
-/// Only for this file, so that nothing of it is left for the next video.
+/// Only for this file, so that nothing of it is left for the next video. Many foreign channels have their
+/// subtitles hidden in the picture (closed captions), and mpv shows those only when asked.
 pub fn options(channel: &Channel) -> String {
-    let mut all = vec![option("force-media-title", &channel.name), "keep-open=no".into(), "network-timeout=15".into()];
+    let mut all = vec![option("force-media-title", &channel.name), "keep-open=no".into(), "network-timeout=15".into(), "sub-create-cc-track=yes".into()];
     if !channel.user_agent.is_empty() {
         all.push(option("user-agent", &channel.user_agent));
     }
@@ -279,7 +280,7 @@ mod tests {
     #[test]
     fn options_keep_commas_and_letters() {
         let channel = Channel { name: "Κανάλι, 1".into(), user_agent: "A (B, C)".into(), ..Default::default() };
-        assert_eq!(options(&channel), "force-media-title=%15%Κανάλι, 1,keep-open=no,network-timeout=15,user-agent=%8%A (B, C)");
+        assert_eq!(options(&channel), "force-media-title=%15%Κανάλι, 1,keep-open=no,network-timeout=15,sub-create-cc-track=yes,user-agent=%8%A (B, C)");
     }
 
     #[test]

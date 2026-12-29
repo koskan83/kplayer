@@ -10,6 +10,7 @@ mod home;
 mod images;
 mod instance;
 mod keys;
+mod live;
 mod menus;
 mod names;
 mod osd;
@@ -67,7 +68,7 @@ fn start_mpv(window: isize) -> kplayer_mpv::Result<Mpv> {
             ("input-default-bindings", "no"),
             ("input-vo-keyboard", "no"),
             ("input-cursor", "no"),
-            ("reset-on-next-file", "sub-delay,audio-delay,speed,video-aspect-override,panscan,ab-loop-a,ab-loop-b"),
+            ("reset-on-next-file", "sub-delay,audio-delay,speed,video-aspect-override,panscan,ab-loop-a,ab-loop-b,secondary-sid,secondary-sub-delay,secondary-sub-visibility"),
             // Keyboard media keys and the media panel of Windows.
             ("input-media-keys", "yes"),
             ("media-controls", "yes"),

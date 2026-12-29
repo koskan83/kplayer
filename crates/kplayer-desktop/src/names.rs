@@ -146,6 +146,8 @@ fn fallback(track: &Track) -> String {
     match (track.audio, track.external) {
         (true, _) => format!("Ήχος {}", track.id),
         (false, true) => "Εξωτερικοί".into(),
+        // mpv lists them for every channel, before any have come.
+        (false, false) if track.codec == "eia_608" => "Κρυφοί υπότιτλοι (αν υπάρχουν)".into(),
         (false, false) => format!("Υπότιτλοι {}", track.id),
     }
 }
@@ -210,6 +212,7 @@ mod tests {
         assert_eq!(full(&sub("", "xyz")), "xyz");
         let inside = Track { external: false, ..sub("", "") };
         assert_eq!(full(&inside), "Υπότιτλοι 2");
+        assert_eq!(full(&Track { codec: "eia_608".into(), ..inside }), "Κρυφοί υπότιτλοι (αν υπάρχουν)");
         assert_eq!(full(&Track { forced: true, ..sub("", "en") }), "Αγγλικά · μόνο για ξένα λόγια");
     }
 

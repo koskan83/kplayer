@@ -50,7 +50,8 @@ fn tracks(mpv: &Mpv, audio: bool) -> Vec<Track> {
                 channels: mpv.get_f64(&name("demux-channel-count")).unwrap_or(0.0) as u32,
                 external: get("external") == "yes",
                 forced: get("forced") == "yes",
-                selected: get("selected") == "yes",
+                // The second one is only read, for the live translation.
+                selected: get("selected") == "yes" && get("main-selection") != "1",
             })
         })
         .collect()

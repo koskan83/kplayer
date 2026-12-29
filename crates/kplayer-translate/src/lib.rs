@@ -1,5 +1,6 @@
 //! Translates subtitles to Greek, with Gemini or with a model on this computer.
 
+pub mod captions;
 pub mod gemini;
 mod job;
 #[cfg(feature = "local")]

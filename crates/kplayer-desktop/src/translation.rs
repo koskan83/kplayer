@@ -29,6 +29,11 @@ pub enum With {
 }
 
 impl With {
+    /// What the list of subtitles calls the translation.
+    pub fn title(&self) -> &'static str {
+        if *self == With::Local { "Μετάφραση (τοπική)" } else { "Μετάφραση (Gemini)" }
+    }
+
     fn name(&self) -> &'static str {
         if *self == With::Local { "local" } else { "gemini" }
     }
@@ -61,16 +66,16 @@ impl Source {
 
 /// A subtitle track as mpv describes it.
 #[derive(Debug, Clone, Default, PartialEq)]
-struct Track {
-    id: String,
+pub(crate) struct Track {
+    pub id: String,
     language: String,
-    codec: String,
-    selected: bool,
+    pub codec: String,
+    pub selected: bool,
     /// The file it was added from; empty when it is inside the video.
-    file: String,
+    pub file: String,
 }
 
-fn tracks(mpv: &Mpv) -> Vec<Track> {
+pub(crate) fn tracks(mpv: &Mpv) -> Vec<Track> {
     let count = mpv.get_f64("track-list/count").unwrap_or(0.0) as usize;
     let get = |i: usize, what: &str| mpv.get_string(&format!("track-list/{i}/{what}")).unwrap_or_default();
     let subs = (0..count).filter(|i| get(*i, "type") == "sub");
@@ -78,14 +83,15 @@ fn tracks(mpv: &Mpv) -> Vec<Track> {
         id: get(i, "id"),
         language: get(i, "lang"),
         codec: get(i, "codec"),
-        selected: get(i, "selected") == "yes",
+        // The second one is only read, for the live translation.
+        selected: get(i, "selected") == "yes" && get(i, "main-selection") != "1",
         file: get(i, "external-filename"),
     })
     .collect()
 }
 
 /// The track to translate: the one on screen, else English, else any other text.
-fn choose(tracks: &[Track], english_only: bool) -> Result<usize, &'static str> {
+pub(crate) fn choose(tracks: &[Track], english_only: bool) -> Result<usize, &'static str> {
     let text = |t: &Track| !PICTURES.contains(&t.codec.as_str()) && !is_greek(&t.language) && !t.language.starts_with("el-");
     let english = |t: &Track| is_english(&t.language) || t.language.starts_with("en-");
     let usable = |t: &Track| text(t) && (!english_only || english(t) || t.language.is_empty() || t.language == "und");
@@ -155,7 +161,7 @@ impl Drop for Translation {
     }
 }
 
-fn path_text(path: &std::path::Path) -> String {
+pub(crate) fn path_text(path: &std::path::Path) -> String {
     path.to_string_lossy().replace('/', "\\")
 }
 
@@ -274,8 +280,7 @@ impl Translation {
             match &track {
                 Some(track) => command(&["sub-reload", &track.id]),
                 None => {
-                    let title = if self.with == With::Local { "Μετάφραση (τοπική)" } else { "Μετάφραση (Gemini)" };
-                    command(&["sub-add", &path_text(&self.file), "select", title, "el"])
+                    command(&["sub-add", &path_text(&self.file), "select", self.with.title(), "el"])
                 }
             }
         });

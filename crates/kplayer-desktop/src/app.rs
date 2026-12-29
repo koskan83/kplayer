@@ -16,6 +16,7 @@ use crate::shelf;
 use crate::sources::{Client, Sources};
 use crate::subsearch::{self, SubSearch};
 use crate::store::{self, Settings, clamp_scale};
+use crate::live::Live;
 use crate::translation::{self, Translation, With};
 use crate::tv::{self, Airing, Tv};
 use crate::{Ask, Card, CardRow, ControlsWindow, DownloadStage, Header, HeaderKind, Library, Link, LinkIcon, Player, RowKind, Screen};
@@ -284,6 +285,10 @@ pub struct App {
     previews: Option<Previews>,
     hover: Option<f64>,
     translation: Option<Translation>,
+    /// The same for a channel, whose subtitles come as it plays.
+    live: Option<Live>,
+    /// The number of the subtitles was chosen for a channel, and means nothing for the next video.
+    channel_subs: bool,
     translations: u64,
     /// The next episodes are translated too, with the local model or not.
     keep_translating: Option<bool>,
@@ -473,6 +478,8 @@ impl App {
             previews: None,
             hover: None,
             translation: None,
+            live: None,
+            channel_subs: false,
             translations: 0,
             keep_translating: None,
             translate_since: None,
@@ -849,6 +856,8 @@ impl App {
             Msg::StopTranslating => {
                 if let Some((_, stop)) = self.fetching.take() {
                     stop.store(true, Ordering::Relaxed);
+                } else if let (Some(live), Some(mpv)) = (self.live.take(), mpv) {
+                    live.end(mpv);
                 } else if let Some(translation) = &mut self.translation {
                     translation.halt();
                 }
@@ -2120,6 +2129,7 @@ impl App {
         // Nothing is looked for or brought back for a channel.
         self.subs.play_file(&channel.url);
         self.load_file(mpv, &["loadfile", &tv::address(&channel, false), "replace", "-1", &tv::options(&channel)]);
+        self.channel_subs = true;
         let now = Instant::now();
         self.airing = Some(Airing { id: id.into(), since: now, tried: now, started: false, failed: false, again: false });
         self.set_live(true);
@@ -2432,6 +2442,20 @@ impl App {
             let Some(key) = store::gemini_key() else { return self.ask(Ask::Key) };
             With::Gemini { model: self.settings.gemini_model.clone(), key }
         };
+        if self.airing.is_some() {
+            if self.live.as_ref().is_some_and(|l| l.with == with) {
+                return;
+            }
+            self.message("");
+            if let Some(live) = self.live.take() {
+                live.end(mpv);
+            }
+            match Live::start(mpv, with) {
+                Ok(live) => self.live = Some(live),
+                Err(e) => self.message(&e),
+            }
+            return;
+        }
         if self.translation.as_ref().is_some_and(|t| t.with == with && t.show(mpv)) {
             return;
         }
@@ -2467,7 +2491,10 @@ impl App {
     pub fn translation_status(&self) -> String {
         match &self.fetching {
             Some((percent, _)) => format!("Κατεβαίνει το μοντέλο μετάφρασης: {percent}%"),
-            None => self.translation.as_ref().map(Translation::status).unwrap_or_default(),
+            None => match &self.live {
+                Some(live) => live.status().into(),
+                None => self.translation.as_ref().map(Translation::status).unwrap_or_default(),
+            },
         }
     }
 
@@ -2475,8 +2502,14 @@ impl App {
     pub fn watch_translation(&mut self, mpv: &Mpv) {
         if mpv.get_bool("idle-active") == Some(true) {
             self.translation = None;
+            self.live = None;
         } else if let Some(translation) = &mut self.translation {
             translation.watch(mpv);
+        } else if let Some(live) = &mut self.live {
+            if let Err(problem) = live.watch(mpv) {
+                self.live = None;
+                self.message(&problem);
+            }
         }
         let (Some(since), Some(local), Some(now)) = (self.translate_since, self.keep_translating, &self.now) else { return };
         if since.elapsed() >= SUBTITLES_WITHIN || translation::have_arrived(mpv, now.stream.subtitles.len()) {
@@ -2546,7 +2579,10 @@ impl App {
         }
     }
 
-    fn load_file(&self, mpv: &Mpv, command: &[&str]) {
+    fn load_file(&mut self, mpv: &Mpv, command: &[&str]) {
+        if std::mem::take(&mut self.channel_subs) {
+            let _ = mpv.set("sid", "auto");
+        }
         self.message("");
         let _ = mpv.set("pause", "no");
         if let Err(e) = mpv.command(command) {
@@ -2641,6 +2677,7 @@ impl App {
         self.starting_next = false;
         self.previews = None;
         self.translation = None;
+        self.live = None;
         self.translate_since = None;
         if let Some(now) = self.now.take() {
             if now.started {

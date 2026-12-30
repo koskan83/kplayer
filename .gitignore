@@ -4,3 +4,8 @@
 /.cargo/config.toml
 # What is given to others: installers and packages.
 /dist
+
+# Build artifacts per computer
+/android/*.apk
+/android/*.zip
+/android/smb.conf

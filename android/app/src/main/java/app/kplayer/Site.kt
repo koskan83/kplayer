@@ -12,6 +12,9 @@ enum class Site(val title: String, val icon: Int, val home: String, val desktop:
     Ertflix("ERTFLIX", R.drawable.ertflix, "https://www.ertflix.gr/", true),
     Stremio("Stremio", R.drawable.stremio, "https://web.stremio.com/", false);
 
+    /** The app that a TV opens instead of the page: Netflix does not play in a page there. */
+    val tvApp get() = if (this == Netflix) "com.netflix.ninja" else null
+
     /** Whether it shows what it finds to everyone. The others are searched only with an account. */
     val open get() = this == YouTube || this == Prime || this == Ertflix || this == Stremio
 

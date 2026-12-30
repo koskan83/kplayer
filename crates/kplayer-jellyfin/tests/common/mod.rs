@@ -213,7 +213,12 @@ fn respond(s: &mut State, method: &str, path: &str, query: &str, body: Value) ->
         ("GET", "/Shows/NextUp") if has("parentId=v1") => list(vec![]),
         ("GET", "/Shows/NextUp") => list(vec![episode(s, 1, 2)]),
         ("GET", "/Items/Latest") if has("parentId=v1") => Ok((1..=20).map(|n| movie(s, n)).collect()),
-        ("GET", "/Items/Latest") => Ok(json!([item(s, "s1", "Η Σειρά", "Series", json!({}))])),
+        // Version 12 sends a season when all that is new belongs to it.
+        ("GET", "/Items/Latest") => Ok(json!([
+            item(s, "season2", "Κύκλος 2", "Season", json!({ "SeriesId": "s1", "SeriesName": "Η Σειρά", "SeriesPrimaryImageTag": "p" })),
+            item(s, "season1", "Κύκλος 1", "Season", json!({ "SeriesId": "s1", "SeriesName": "Η Σειρά" })),
+            episode(s, 1, 3),
+        ])),
         ("GET", "/Items") if query.contains("searchTerm=") && has("parentId=v2") => list(vec![]),
         ("GET", "/Items") if query.contains("searchTerm=") => list(vec![movie(s, 7)]),
         ("GET", "/Items") if has("parentId=v1") && has("includeItemTypes=Movie") => {

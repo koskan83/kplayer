@@ -123,7 +123,10 @@ fun SearchView(app: AppState, search: Search) =
         for (site in Site.entries.filter { it in search.sites }) when (val answer = search.sites[site]) {
             null, Answer.Waiting -> item(site.name) { Pending(site.title) }
             Answer.SignedOut -> item(site.name) {
-                Told("${site.title}: ψάχνει μόνο με λογαριασμό.", "Σύνδεση") { app.openSite(site, site.home) }
+                Told("${site.title}: ψάχνει μόνο με λογαριασμό.", "Σύνδεση") {
+                    // The search reads the page, so signing in to the site's own app would not help it.
+                    app.openPage(site, site.home)
+                }
             }
             is Answer.Failed -> item(site.name) {
                 Column {

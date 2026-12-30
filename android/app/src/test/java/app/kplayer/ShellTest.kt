@@ -1,5 +1,8 @@
 package app.kplayer
 
+import android.content.ComponentName
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.KeyEvent
@@ -14,6 +17,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import pretend.NoCore
 import androidx.core.view.children
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -68,12 +72,12 @@ class ShellTest {
         }
     }
 
-    private fun openNetflix() {
-        down(5)
+    private fun openYouTube() {
+        down(4)
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         screen.waitUntil(5000) { screen.onAllNodesWithText("Κράτα το Πίσω για το μενού").fetchSemanticsNodes().isNotEmpty() }
         screen.mainClock.advanceTimeBy(1000)
-        tab("Netflix").assertIsNotFocused()
+        tab("YouTube").assertIsNotFocused()
     }
 
     /** In tests a page never gets a size by itself. */
@@ -85,39 +89,63 @@ class ShellTest {
     private fun tab(name: String) = screen.onNode(hasText(name) and hasClickAction() and !hasSetTextAction())
     private fun down(times: Int) = repeat(times) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
 
-    @Test fun fromNetflixToTelevision() {
+    @Test fun fromYouTubeToTelevision() {
         tab("Jellyfin").assertIsFocused()
-        // Συσκευή, Δίκτυο, Τηλεόραση, YouTube, Netflix
-        openNetflix()
+        // Συσκευή, Δίκτυο, Τηλεόραση, YouTube
+        openYouTube()
         press(KeyEvent.KEYCODE_BACK, 12)
-        tab("Netflix").assertIsFocused()
-        repeat(2) { press(KeyEvent.KEYCODE_DPAD_UP) }
+        tab("YouTube").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_UP)
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         screen.onNodeWithText("Αναζήτηση καναλιού").assertExists()
         tab("Τηλεόραση").assertIsFocused()
     }
 
     @Test fun theLeftEdgeLeadsToTheMenu() {
-        openNetflix()
+        openYouTube()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         picture("shell_pointer")
-        tab("Netflix").assertIsNotFocused()
+        tab("YouTube").assertIsNotFocused()
         var presses = 0
-        while (!tab("Netflix").fetchSemanticsNode().config[SemanticsProperties.Focused] && presses < 200) {
+        while (!tab("YouTube").fetchSemanticsNode().config[SemanticsProperties.Focused] && presses < 200) {
             press(KeyEvent.KEYCODE_DPAD_LEFT)
             presses++
         }
         // From the middle, and one more at the edge.
         assertTrue("$presses", presses in 20..60)
-        tab("Netflix").assertIsFocused()
+        tab("YouTube").assertIsFocused()
         picture("shell_menu")
         // And in again.
         press(KeyEvent.KEYCODE_DPAD_CENTER)
-        tab("Netflix").assertIsNotFocused()
+        tab("YouTube").assertIsNotFocused()
         press(KeyEvent.KEYCODE_BACK)
-        tab("Netflix").assertIsFocused()
+        tab("YouTube").assertIsFocused()
         press(KeyEvent.KEYCODE_BACK)
         screen.onNodeWithText("Αναζήτηση παντού").assertExists()
+    }
+
+    /** Its page does not play on a TV. */
+    @Test fun netflixOpensItsOwnApp() {
+        val app = RuntimeEnvironment.getApplication()
+        val main = ComponentName("com.netflix.ninja", "com.netflix.ninja.MainActivity")
+        // Without it, the shop.
+        assertEquals(listOf("market://details?id=com.netflix.ninja"), ownAppIntents(app, Site.Netflix, Site.Netflix.home).map { it.dataString })
+        shadowOf(app.packageManager).run {
+            addActivityIfNotPresent(main)
+            addIntentFilterForActivity(main, IntentFilter(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER) })
+        }
+        down(5)
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals(main, shadowOf(app).nextStartedActivity.component)
+        tab("Netflix").assertIsFocused()
+        screen.onNodeWithText("Κράτα το Πίσω για το μενού").assertDoesNotExist()
+
+        val title = ownAppIntents(app, Site.Netflix, "https://www.netflix.com/title/80057281")
+        assertEquals("http://www.netflix.com/title/80057281", title[0].dataString)
+        assertEquals("30", title[0].getStringExtra("source"))
+        assertEquals(2, title.size)
+        assertEquals(1, ownAppIntents(app, Site.Netflix, Site.Netflix.search("a")).size)
+        assertTrue(ownAppIntents(app, Site.Disney, Site.Disney.home).isEmpty())
     }
 
     @Test fun backLeadsToTheMenu() {

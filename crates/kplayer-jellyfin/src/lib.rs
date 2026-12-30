@@ -258,8 +258,12 @@ impl Client {
         self.items_except("/Shows/NextUp", &[("enableResumable", "false")], "20", hidden)
     }
 
+    /// Of series only the series itself, once: the server may answer with single episodes, and since
+    /// version 12 with seasons, whose name alone does not say of what they are.
     pub fn latest(&self, view: &str) -> Result<Vec<Item>> {
-        self.get("/Items/Latest", &[("parentId", view), ("limit", "20")])
+        let found: Vec<Item> = self.get("/Items/Latest", &[("parentId", view), ("limit", "20")])?;
+        let mut seen = HashSet::new();
+        Ok(found.into_iter().map(|i| i.series().unwrap_or(i)).filter(|i| seen.insert(i.id.clone())).collect())
     }
 
     /// Everything in a library, or the direct contents of a folder or collection.

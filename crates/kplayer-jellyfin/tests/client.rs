@@ -53,6 +53,9 @@ fn browses_library() {
     assert_eq!(c.children(&views[0]).unwrap().len(), 60);
     assert_eq!(c.children(&views[1]).unwrap()[0].kind, "Series");
     assert_eq!(c.latest("v1").unwrap().len(), 20);
+    let new = c.latest("v2").unwrap();
+    assert_eq!(new.iter().map(|i| (i.id.as_str(), i.title(), i.kind.as_str())).collect::<Vec<_>>(), [("s1", "Η Σειρά", "Series")]);
+    assert_eq!(new[0].image().map(|i| (i.item_id, i.tag)), Some(("s1".into(), "p".into())));
     assert_eq!(c.next_up(&[]).unwrap()[0].episode_code().as_deref(), Some("S01E02"));
     assert_eq!(c.episodes("s1").unwrap().len(), 5);
     assert_eq!(c.search("ταινία & 7", &[]).unwrap()[0].title(), "Ταινία 7");

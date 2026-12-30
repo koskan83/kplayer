@@ -160,6 +160,24 @@ impl Item {
         matches!(self.kind.as_str(), "Movie" | "Episode" | "Video" | "MusicVideo")
     }
 
+    /// The series of a season or an episode, as far as it is described there.
+    pub fn series(&self) -> Option<Item> {
+        if !matches!(self.kind.as_str(), "Season" | "Episode") {
+            return None;
+        }
+        let id = self.series_id.clone()?;
+        let poster = self.series_primary_image_tag.clone().map(|tag| HashMap::from([("Primary".into(), tag)]));
+        Some(Item {
+            id,
+            name: Some(self.series_name.clone()?),
+            kind: "Series".into(),
+            image_tags: poster,
+            parent_backdrop_item_id: self.parent_backdrop_item_id.clone(),
+            parent_backdrop_image_tags: self.parent_backdrop_image_tags.clone(),
+            ..Default::default()
+        })
+    }
+
     /// "S01E02", when the server knows the numbers.
     pub fn episode_code(&self) -> Option<String> {
         Some(format!("S{:02}E{:02}", self.parent_index_number?, self.index_number?))

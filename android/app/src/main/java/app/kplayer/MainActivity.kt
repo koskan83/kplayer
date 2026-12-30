@@ -189,8 +189,11 @@ class AppState(val activity: MainActivity) {
 
     fun back() { if (pages.size > 1) pages.removeAt(pages.lastIndex).search?.stop() }
 
+    /** Shows something of a site: in its own app, where a TV needs that, or else on its page. */
+    fun openSite(site: Site, url: String) { if (!openOwnApp(activity, site, url)) openPage(site, url) }
+
     /** Shows something on the page of a site, inside the app. */
-    fun openSite(site: Site, url: String) {
+    fun openPage(site: Site, url: String) {
         activity.site(site, url)
         tab = Tab.Web(site)
     }
@@ -406,7 +409,8 @@ private fun TabButton(state: AppState, tab: Tab, modifier: Modifier) {
     val on = state.tab == tab
     val title = if (tab == Tab.Home) state.library else tab.title
     val icon = if (tab == Tab.Home && state.library == "Plex") R.drawable.plex else tab.icon
-    val press = {
+    val press = press@{
+        if (!on && tab is Tab.Web && openOwnApp(state.activity, tab.site)) return@press
         val before = Triple(state.tab, state.pages.last(), state.network.way.lastOrNull())
         // Pressing it again leads back to its beginning.
         if (on && tab == Tab.Network) state.network.way.clear()

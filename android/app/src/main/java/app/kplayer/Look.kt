@@ -58,9 +58,9 @@ fun ServerPicture(item: Item, backdrop: Boolean, width: Int, modifier: Modifier 
     Picture("$kind $width ${item.id}", modifier, title, load = load.takeIf { item.image || item.backdrop })
 }
 
-/** A picture with a title below and how far it has been watched. */
+/** A picture with a title below and how far it has been watched. Names of files are shown `whole`: they are often alike but for their end. */
 @Composable
-fun Card(title: String, about: String, wide: Boolean, progress: Float, modifier: Modifier, onClick: () -> Unit, picture: @Composable (Modifier) -> Unit) {
+fun Card(title: String, about: String, wide: Boolean, progress: Float, modifier: Modifier, onClick: () -> Unit, whole: Boolean = false, picture: @Composable (Modifier) -> Unit) {
     Column(modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick)) {
         Box(Modifier.fillMaxWidth().aspectRatio(if (wide) 16 / 9f else 2 / 3f).clip(RoundedCornerShape(10.dp))) {
             picture(Modifier.fillMaxSize())
@@ -70,7 +70,7 @@ fun Card(title: String, about: String, wide: Boolean, progress: Float, modifier:
                 }
             }
         }
-        Text(title, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(title, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodyMedium, maxLines = if (whole) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
         Text(about, Modifier.padding(bottom = 4.dp), color = Faint, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

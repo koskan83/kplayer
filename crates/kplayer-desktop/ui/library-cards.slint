@@ -8,6 +8,9 @@ export global Sizes {
     // Room for the ring around a card that has the keyboard.
     out property <length> rim: 5px;
     out property <length> heading: 44px;
+    // The name below a picture, and the room for one line of it.
+    out property <length> name-font: 13px;
+    out property <length> name-line: 19px;
 
     pure function shared(room: length, columns: int) -> length {
         return (room - 2 * root.margin - (columns - 1) * root.gap) / columns;
@@ -54,8 +57,10 @@ component CardView {
     in property <bool> ring;
     // On screen, or nearly.
     in property <bool> near;
+    // For names that need more than one line.
+    in property <length> extra;
     callback opened();
-    height: root.picture-height + 48px;
+    height: root.picture-height + 48px + root.extra;
     accessible-role: button;
     accessible-label: card.title;
     accessible-description: card.subtitle;
@@ -79,8 +84,15 @@ component CardView {
         if card.played: Tick { x: parent.width - 32px; y: 8px; }
         if card.progress > 0: Progress { y: parent.height - self.height; share: card.progress; }
     }
-    Text { x: 0; y: root.picture-height + 6px; width: 100%; text: card.title; color: white; font-size: 13px; overflow: elide; }
-    Text { x: 0; y: root.picture-height + 25px; width: 100%; text: card.subtitle; color: #ffffff90; font-size: 12px; overflow: elide; }
+    // Names of files are often alike but for their end, so all of them is shown.
+    name := Text {
+        x: 0; y: root.picture-height + 6px; width: 100%; text: card.title; color: white; font-size: Sizes.name-font;
+        wrap: root.kind == RowKind.files ? word-wrap : no-wrap; overflow: root.kind == RowKind.files ? clip : elide;
+    }
+    Text {
+        x: 0; y: root.picture-height + 6px + (root.kind == RowKind.files ? Math.max(name.preferred-height, Sizes.name-line) : Sizes.name-line);
+        width: 100%; text: card.subtitle; color: #ffffff90; font-size: 12px; overflow: elide;
+    }
     touch := TouchArea { mouse-cursor: pointer; clicked => { root.opened(); } }
     if root.ring: Ring { y: 0; height: root.picture-height; }
 }
@@ -209,6 +221,8 @@ export component RowView inherits VerticalLayout {
     // Its place in the page, and the width it has there.
     in property <int> index;
     in property <length> room;
+    // What the longest name needs beyond one line.
+    in property <length> extra;
     in property <bool> has-keyboard;
     callback opened(int);
     property <bool> shortcuts: data.kind == RowKind.shortcuts;
@@ -232,7 +246,7 @@ export component RowView inherits VerticalLayout {
         if root.overflows: VerticalLayout { alignment: center; Step { icon: @image-url("icons/right.svg"); text: "Επόμενα"; enabled: strip.content-x > strip.width - strip.content-width; clicked => { strip.move(-0.8); } } }
     }
     strip := Flickable {
-        height: Sizes.height(data.kind, root.room);
+        height: Sizes.height(data.kind, root.room) + root.extra;
         content-width: Math.max(self.width, cards.preferred-width);
         content-height: self.height;
         interactive: false;
@@ -272,7 +286,7 @@ export component RowView inherits VerticalLayout {
                     opened => { root.opened(i); }
                 }
                 if data.kind == RowKind.posters || data.kind == RowKind.wide || data.kind == RowKind.grid || data.kind == RowKind.files: CardView {
-                    width: root.card-width; picture-height: root.picture-height; card: card; kind: data.kind; ring: parent.ring;
+                    width: root.card-width; picture-height: root.picture-height; card: card; kind: data.kind; extra: root.extra; ring: parent.ring;
                     near: strip.content-x + i * (root.card-width + Sizes.gap) < strip.width + 600px;
                     opened => { root.opened(i); }
                 }

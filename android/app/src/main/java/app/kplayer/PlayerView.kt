@@ -82,6 +82,7 @@ fun PlayerView(stage: Stage) {
         }
         Marks(stage)
         Column(Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 56.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (player?.lost == true) Bubble("Χάθηκε η σύνδεση. Το βίντεο συνεχίζει μόλις επιστρέψει…")
             if (stage.translation.isNotEmpty()) Bubble(stage.translation)
             problem?.let {
                 Bubble(it, "Κλείσιμο", if (channel != null) "Ξανά" else null, { stage.watch?.let(stage::begin) }) {

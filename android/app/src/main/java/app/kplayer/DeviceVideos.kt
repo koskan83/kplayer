@@ -106,7 +106,7 @@ fun VideoCard(app: AppState, video: Video, folder: List<Video>, modifier: Modifi
     val at = app.store.position(video.path)
     val progress = if (video.seconds > 0) (at / video.seconds).toFloat().coerceIn(0f, 1f) else 0f
     val about = if (at > 0) "${clock(at)} από ${clock(video.seconds)}" else clock(video.seconds)
-    Card(video.name.substringBeforeLast('.'), about, true, progress, modifier, { app.play(Watch.Local(video, folder)) }) { place ->
+    Card(video.name.substringBeforeLast('.'), about, true, progress, modifier, { app.play(Watch.Local(video, folder)) }, whole = true) { place ->
         Picture("video ${video.uri}", place) {
             if (Build.VERSION.SDK_INT >= 29) context.contentResolver.loadThumbnail(video.uri, Size(480, 270), null).asImageBitmap()
             else @Suppress("DEPRECATION") MediaStore.Video.Thumbnails.getThumbnail(

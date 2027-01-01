@@ -41,6 +41,58 @@ class PlayerRulesTest {
         assertEquals("−1:00  [0:05]", seekText(65.0, 5.0))
     }
 
+    @Test fun tellsAnEndFromALostConnection() {
+        fun outcome(at: Double): Pair<Rescue.Is, Int> {
+            val rescue = Rescue().apply { begin(at) }
+            var (now, tries) = 5000L to 0
+            while (true) {
+                when (val found = rescue.end(1000.0, now)) {
+                    Rescue.Is.Again -> tries++
+                    Rescue.Is.Lost -> {}
+                    else -> return found to tries
+                }
+                now += 500
+            }
+        }
+        assertEquals(Rescue.Is.Ended to 0, outcome(995.0))
+        assertEquals(Rescue.Is.Ended to 2, outcome(960.0))
+        assertEquals(Rescue.Is.GaveUp to 8, outcome(300.0))
+        assertEquals(Rescue.Is.Ended, Rescue().apply { begin(300.0) }.end(0.0, 0))
+
+        val rescue = Rescue().apply { begin(300.0) }
+        rescue.end(1000.0, 0)
+        // The picture from the very end is no place on the way.
+        assertFalse(rescue.at(999.9, 1000.0, false) || rescue.at(301.0, 1000.0, false))
+        assertEquals(300.0, rescue.last, 0.0)
+        assertTrue(rescue.at(600.0, 1000.0, true))
+        assertEquals(Rescue.Is.Again, rescue.end(1000.0, 1))
+        assertTrue(rescue.at(602.5, 1000.0, false) && rescue.at(603.0, 1000.0, false))
+    }
+
+    @Test fun aLostConnectionIsNoEnd() {
+        fun player(distant: Boolean) = Player(null).apply {
+            this.distant = distant
+            load("address", "", "", 300.0)
+            eventProperty("duration", 1000.0)
+            eventProperty("time-pos", 400.0)
+            eventProperty("eof-reached", true)
+        }
+        assertTrue(player(false).ended)
+        val lost = player(true)
+        assertFalse(lost.ended)
+        lost.keepConnected()
+        assertTrue(lost.lost && lost.waiting && !lost.ended)
+        lost.eventProperty("eof-reached", false)
+        lost.eventProperty("time-pos", 403.0)
+        assertFalse(lost.lost)
+        lost.eventProperty("time-pos", 999.0)
+        lost.eventProperty("eof-reached", true)
+        assertTrue(lost.ended)
+    }
+
+    @Test fun readsAheadAsMemoryAllows() =
+        assertEquals(listOf(64L, 128L, 256L), listOf(900L shl 20, 2048L shl 20, 8192L shl 20).map(::aheadFor))
+
     @Test fun levelsStayWithinReach() {
         assertEquals(0.75f, levelAfter(0.5f, 80f, 400, 1f), 0.001f)
         assertEquals(1f, levelAfter(0.5f, 900f, 400, 1f), 0f)

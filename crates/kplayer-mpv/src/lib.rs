@@ -1,5 +1,7 @@
 //! Minimal safe wrapper around libmpv, loaded at runtime so the project builds without it.
 
+pub mod rescue;
+
 use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::Path;

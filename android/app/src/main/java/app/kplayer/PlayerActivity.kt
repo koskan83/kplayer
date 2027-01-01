@@ -218,6 +218,7 @@ class PlayerActivity : ComponentActivity(), Stage {
         if (hud.zoom.on) zoom(Zoom())
         player?.set("speed", if (what is Watch.Channel) "1" else "${store.speed}")
         subtitles = emptyList()
+        player?.distant = what is Watch.Remote || what is Watch.Network || what is Watch.Stream
         // For mpv it is a file like any other, so it would not read ahead.
         player?.set("cache", if (what is Watch.Network) "yes" else "auto")
         message = null
@@ -357,6 +358,7 @@ class PlayerActivity : ComponentActivity(), Stage {
         while (lifecycleScope.isActive) {
             delay(500)
             val player = player ?: return
+            player.keepConnected()
             val now = SystemClock.elapsedRealtime()
             if (sleep?.at?.let { now >= it } == true) {
                 sleep = null

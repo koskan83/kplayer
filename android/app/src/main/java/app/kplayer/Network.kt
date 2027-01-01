@@ -212,7 +212,7 @@ private fun FolderView(net: Network, store: Store, stop: Stop, fresh: Int, play:
                             Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
                         ) {
                             Glyph(R.drawable.folder, null, tint = Accent)
-                            Text(folder.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(folder.name)
                         }
                     }
                 }
@@ -222,7 +222,7 @@ private fun FolderView(net: Network, store: Store, stop: Stop, fresh: Int, play:
                 items(inside.videos, { it.address }) { video ->
                     val at = remember(fresh, video) { store.position(video.address) }
                     val about = if (at > 0) "Συνέχεια από ${clock(at)}" else megabytes(video.size)
-                    Card(video.title, about, true, 0f, Modifier.remembered(video.address, inside.folders.isEmpty() && video == inside.videos.first()), { play(Watch.Network(stop.place, video, inside.videos)) }) { place ->
+                    Card(video.title, about, true, 0f, Modifier.remembered(video.address, inside.folders.isEmpty() && video == inside.videos.first()), { play(Watch.Network(stop.place, video, inside.videos)) }, whole = true) { place ->
                         Picture("network ${video.address} ${video.changed}", place, video.title) { Smb.picture(context, stop.place, video) }
                     }
                 }

@@ -70,6 +70,9 @@ fn start_mpv(window: isize) -> kplayer_mpv::Result<Mpv> {
             ("input-vo-keyboard", "no"),
             ("input-cursor", "no"),
             ("reset-on-next-file", "sub-delay,audio-delay,speed,video-aspect-override,panscan,ab-loop-a,ab-loop-b,secondary-sid,secondary-sub-delay,secondary-sub-visibility"),
+            // What comes from the network is read well ahead, as far as it fits, and after a stop not in tiny pieces.
+            ("demuxer-max-bytes", "400MiB"),
+            ("cache-pause-wait", "3"),
             // Keyboard media keys and the media panel of Windows.
             ("input-media-keys", "yes"),
             ("media-controls", "yes"),

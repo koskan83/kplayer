@@ -214,6 +214,15 @@ pub fn open(path: &str, hidden: &BTreeSet<String>) -> Page {
     }
 }
 
+/// Whether a video comes over a network, where the connection may be lost.
+pub fn is_distant(path: &str) -> bool {
+    if path.contains("://") || (path.starts_with("\\\\") && !path.starts_with(r"\\?\") && !path.starts_with(r"\\.\")) {
+        return true;
+    }
+    // SAFETY: the string ends in a zero.
+    path.get(..2).is_some_and(|d| d.ends_with(':') && unsafe { GetDriveTypeW(wide(&format!("{d}\\")).as_ptr()) } == NETWORK_DRIVE)
+}
+
 /// The drives of this computer, also those that are folders of the network.
 fn drives() -> Vec<Item> {
     // SAFETY: takes nothing.
@@ -266,6 +275,17 @@ mod tests {
         is("file:///C:/x", r"C:\x");
         for bad in ["", "Ταινίες", r"\\", r"\Ταινίες", "http://nas/x", r"C:x", r"\\?\C:\x", "ααα"] {
             assert_eq!(clean(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn knows_what_is_far_away() {
+        for far in [r"\\nas\video\α.mkv", "http://nas/a.mkv"] {
+            assert!(is_distant(far), "{far}");
+        }
+        let here = std::env::temp_dir().to_string_lossy().into_owned();
+        for near in [&here, r"\\?\C:\α.mkv", "α.mkv", ""] {
+            assert!(!is_distant(near), "{near}");
         }
     }
 

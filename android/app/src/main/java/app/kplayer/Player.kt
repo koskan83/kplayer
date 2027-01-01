@@ -1,5 +1,6 @@
 package app.kplayer
 
+import android.app.ActivityManager
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
@@ -60,6 +61,7 @@ private fun createMpv(context: Context, certificates: File?, subScale: Float): M
     if (!font.exists()) system?.first?.copyTo(font)
     // Asked for by name: otherwise mpv takes any font of the system, also a narrow one or one without Greek.
     val family = system?.second ?: "sans-serif"
+    val memory = ActivityManager.MemoryInfo().also(context.getSystemService(ActivityManager::class.java)::getMemoryInfo).totalMem
     val mpv = MPVLib.create(context) ?: throw Problem("Ο player δεν ξεκίνησε.")
     val options = listOf(
         "config" to "no", "config-dir" to home.path, "sub-fonts-dir" to home.path, "osd-fonts-dir" to home.path,
@@ -69,7 +71,7 @@ private fun createMpv(context: Context, certificates: File?, subScale: Float): M
         "force-window" to "no", "idle" to "yes", "keep-open" to "yes", "volume-max" to "130", "osd-level" to "0", "input-default-bindings" to "no",
         "reset-on-next-file" to "sub-delay,audio-delay",
         "slang" to "el,ell,gre,gr,en,eng", "sub-codepage" to "cp1253", "sub-scale" to "$subScale",
-        "demuxer-max-bytes" to "64MiB", "demuxer-max-back-bytes" to "32MiB",
+        "demuxer-max-bytes" to "${aheadFor(memory)}MiB", "demuxer-max-back-bytes" to "32MiB", "cache-pause-wait" to "3",
         "tls-verify" to "yes", "tls-ca-file" to (certificates?.path ?: ""), "ytdl" to "no",
     )
     for ((name, value) in options) {
@@ -92,6 +94,15 @@ class Player(private val mpv: MPVLib?) : MPVLib.EventObserver, SurfaceHolder.Cal
         private set
     var ended by mutableStateOf(false)
         private set
+    /** The connection was lost, and it is being tried again. */
+    var lost by mutableStateOf(false)
+        private set
+    /** The present video comes over the network. To be said before it is loaded. */
+    var distant = false
+    private val rescue = Rescue()
+    @Volatile private var atEnd = false
+    @Volatile private var seeking = false
+    private var gaveUp = false
     /** Goes up with every video that has begun to play. */
     var loaded by mutableIntStateOf(0)
         private set
@@ -137,6 +148,10 @@ class Player(private val mpv: MPVLib?) : MPVLib.EventObserver, SurfaceHolder.Cal
         chapters = emptyList()
         aimed = 0
         ended = false
+        atEnd = false
+        lost = false
+        gaveUp = false
+        rescue.begin(from ?: 0.0)
         waiting = true
         position = from ?: 0.0
         duration = 0.0
@@ -158,6 +173,42 @@ class Player(private val mpv: MPVLib?) : MPVLib.EventObserver, SurfaceHolder.Cal
         use {
             pending = null
             command(arrayOf("stop"))
+        }
+    }
+
+    /** To be called often: goes on from the same place after the connection was lost. */
+    fun keepConnected() {
+        if (!distant || !atEnd || ended) return
+        if (gaveUp) {
+            if (paused) return
+            gaveUp = false
+            problem = null
+            rescue.afresh()
+        }
+        when (rescue.end(duration, SystemClock.uptimeMillis())) {
+            Rescue.Is.Ended -> {
+                lost = false
+                waiting = false
+                ended = true
+            }
+            Rescue.Is.Lost -> {}
+            Rescue.Is.Again -> {
+                lost = true
+                waiting = true
+                // Without the first mpv would look for the place in what it has, and find the same end.
+                use {
+                    command(arrayOf("drop-buffers"))
+                    command(arrayOf("seek", "${rescue.last}", "absolute+exact"))
+                }
+            }
+            Rescue.Is.GaveUp -> {
+                gaveUp = true
+                lost = false
+                waiting = false
+                paused = true
+                pause(true)
+                problem = "Το βίντεο σταμάτησε πριν το τέλος του: η σύνδεση δεν επέστρεψε, ή το αρχείο δεν είναι ολόκληρο. Πάτα αναπαραγωγή για να ξαναδοκιμάσει."
+            }
         }
     }
 
@@ -218,7 +269,7 @@ class Player(private val mpv: MPVLib?) : MPVLib.EventObserver, SurfaceHolder.Cal
                 loaded++
             }
             MpvEvent.MPV_EVENT_PLAYBACK_RESTART -> {
-                waiting = false
+                waiting = lost
                 playing = true
             }
         }
@@ -233,7 +284,10 @@ class Player(private val mpv: MPVLib?) : MPVLib.EventObserver, SurfaceHolder.Cal
 
     override fun eventProperty(property: String, value: Double) {
         when (property) {
-            "time-pos" -> position = value
+            "time-pos" -> if (!distant || rescue.at(value, duration, seeking)) {
+                position = value
+                if (!atEnd && !seeking) lost = false
+            }
             "duration" -> duration = value
         }
     }
@@ -241,8 +295,15 @@ class Player(private val mpv: MPVLib?) : MPVLib.EventObserver, SurfaceHolder.Cal
     override fun eventProperty(property: String, value: Boolean) {
         when (property) {
             "pause" -> paused = value
-            "paused-for-cache", "seeking" -> waiting = value
-            "eof-reached" -> ended = value
+            "paused-for-cache", "seeking" -> {
+                if (property == "seeking") seeking = value
+                waiting = value || lost
+            }
+            "eof-reached" -> {
+                atEnd = value
+                // Too early: `keepConnected` sees to it.
+                ended = value && !(distant && rescue.early(duration))
+            }
         }
     }
 

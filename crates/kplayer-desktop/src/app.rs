@@ -24,6 +24,7 @@ use crate::update::{self, Updates};
 use crate::web::{self, Finder, Site, Web};
 use kplayer_jellyfin::{Device, Error, Item, Report, Result, Server, Session, Stream, Trickplay};
 use kplayer_mpv::Mpv;
+use kplayer_mpv::rescue::{Rescue, State};
 use kplayer_plex::{Account, Found, PLEX_TV};
 use kplayer_translate::{Cue, Update, model};
 use slint::{ComponentHandle, Global, Image, Model, ModelRc, VecModel};
@@ -153,6 +154,8 @@ pub enum Msg {
     Stream(u64, Box<Item>, f64, Result<Stream>),
     Reported,
     Next(u64, Box<Item>),
+    /// Whether the file whose connection was lost can be read again.
+    FileThere(u64, bool),
     Trickplay(u64, Client, Trickplay),
     Sheet(u64, u32, Option<Pixels>),
     /// The original has been read; the file is where the translation will be.
@@ -210,6 +213,8 @@ struct Local {
     position: f64,
     duration: f64,
     started: bool,
+    /// It comes over the network.
+    distant: bool,
 }
 
 type ReportJob = (Client, Stream, Report, f64, bool);
@@ -282,6 +287,14 @@ pub struct App {
     say: Option<String>,
     settings_problem: String,
     now: Option<NowPlaying>,
+    /// Watches over the connection of what is playing.
+    rescue: Rescue,
+    /// What was last said about it.
+    connection: State,
+    /// The start for which a worker looks whether the file is there again.
+    looking: Option<u64>,
+    /// Where a file was last opened again after its connection was lost.
+    reopened: Option<f64>,
     /// Subtitle files to add once the video they came with has opened.
     waiting_subs: Vec<String>,
     pub chapters: Vec<menus::Chapter>,
@@ -484,6 +497,10 @@ impl App {
             chapters: Vec::new(),
             next: None,
             next_at: None,
+            rescue: Rescue::default(),
+            connection: State::Plays,
+            looking: None,
+            reopened: None,
             starting_next: false,
             previews: None,
             hover: None,
@@ -838,6 +855,14 @@ impl App {
                 }
             },
             Msg::Next(n, item) if n == self.start => self.next = Some(*item),
+            Msg::FileThere(n, there) => {
+                if self.looking == Some(n) {
+                    self.looking = None;
+                }
+                if let Some(mpv) = mpv.filter(|m| there && n == self.start && self.connection == State::Lost && m.get_bool("eof-reached") == Some(true)) {
+                    self.reopen(mpv);
+                }
+            }
             Msg::Trickplay(n, client, info) if n == self.start => self.previews = Some(Previews::new(n, client, info)),
             Msg::Sheet(id, sheet, pixels) => {
                 if let Some(previews) = &mut self.previews {
@@ -2376,13 +2401,22 @@ impl App {
 
     /// Notes the position of a local video, and goes on to the next episode at its end.
     fn watch_local(&mut self, mpv: &Mpv) {
-        let Some(local) = self.local.as_mut().filter(|l| l.started) else { return };
+        let Some(distant) = self.local.as_ref().filter(|l| l.started).map(|l| l.distant) else { return };
         if mpv.get_bool("idle-active") == Some(true) {
             return self.stopped();
         }
-        if mpv.get_bool("eof-reached") != Some(true) {
-            local.position = mpv.get_f64("time-pos").unwrap_or(local.position);
+        let state = match mpv.get_bool("eof-reached") {
+            _ if distant => self.watch_connection(mpv),
+            Some(true) => State::Ended,
+            _ => State::Plays,
+        };
+        let Some(local) = &mut self.local else { return };
+        if state != State::Ended {
+            local.position = if distant { self.rescue.position() } else { mpv.get_f64("time-pos").unwrap_or(local.position) };
             self.next_at = None;
+            if state == State::Lost {
+                self.look_for_file();
+            }
             return;
         }
         local.position = local.duration;
@@ -2391,6 +2425,46 @@ impl App {
         if next.is_some_and(|n| files::is_sequel(&local.path, n)) {
             self.ended(mpv);
         }
+    }
+
+    /// Goes on by itself after the connection was lost, and says so meanwhile.
+    fn watch_connection(&mut self, mpv: &Mpv) -> State {
+        let state = self.rescue.watch(mpv);
+        let before = std::mem::replace(&mut self.connection, state);
+        if state != before && (matches!(before, State::Lost | State::GaveUp) || matches!(state, State::Lost | State::GaveUp)) {
+            self.message(match state {
+                State::Lost => "Χάθηκε η σύνδεση. Το βίντεο συνεχίζει μόλις επιστρέψει…",
+                State::GaveUp => "Το βίντεο σταμάτησε πριν το τέλος του: η σύνδεση δεν επέστρεψε, ή το αρχείο δεν είναι ολόκληρο. Πάτα αναπαραγωγή για να ξαναδοκιμάσει.",
+                State::Plays | State::Ended => "",
+            });
+        }
+        state
+    }
+
+    /// A file of another computer often has to be opened again. Asking for it may take long, so a worker does.
+    fn look_for_file(&mut self) {
+        let Some(local) = &self.local else { return };
+        let (n, path) = (self.start, local.path.clone());
+        // When it stops at the same place again, opening it once more does not help.
+        let in_vain = self.reopened.is_some_and(|at| (at - local.position).abs() < 5.0);
+        if self.looking == Some(n) || self.rescue.tries() < 2 || in_vain || path.contains("://") {
+            return;
+        }
+        self.looking = Some(n);
+        self.spawn(move |tx| {
+            let there = std::fs::File::open(&path).is_ok();
+            if !there {
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            let _ = tx.send(Msg::FileThere(n, there));
+        });
+    }
+
+    fn reopen(&mut self, mpv: &Mpv) {
+        let Some((path, at)) = self.local.as_ref().map(|l| (l.path.clone(), l.position)) else { return };
+        let kept = ["aid", "speed"].into_iter().filter_map(|name| Some(format!("{name}={}", mpv.get_string(name)?))).collect();
+        self.open_file_at(mpv, &path, Vec::new(), Some(at), kept);
+        self.reopened = Some(at);
     }
 
     /// Puts the window where it was the last time.
@@ -2433,15 +2507,25 @@ impl App {
     }
 
     fn open_file(&mut self, mpv: &Mpv, path: &str, subs: Vec<String>) {
+        self.reopened = None;
+        self.open_file_at(mpv, path, subs, None, Vec::new());
+    }
+
+    /// From where it was left, unless there is a place to begin. The options are for mpv.
+    fn open_file_at(&mut self, mpv: &Mpv, path: &str, subs: Vec<String>, at: Option<f64>, mut options: Vec<String>) {
         self.finish(mpv);
         self.start += 1;
         self.waiting_subs = subs;
         let _ = mpv.set("http-header-fields", "");
         let _ = mpv.set("force-media-title", "");
         let path = files::full(path);
-        let from = self.files.position(&path);
+        let from = at.unwrap_or_else(|| self.files.position(&path));
+        let distant = folders::is_distant(&path);
         self.subs.play_file(&path);
-        let mut options = vec![format!("start={from}")];
+        options.push(format!("start={from}"));
+        if distant {
+            options.push("cache=yes".into());
+        }
         let mut address = path.clone();
         if let Some(disc) = discs::at(Path::new(&path)) {
             let (opened, (name, value)) = disc.command();
@@ -2459,7 +2543,7 @@ impl App {
                 let _ = tx.send(Msg::Next(n, Box::new(next)));
             }
         });
-        self.local = Some(Local { path, position: from, duration: 0.0, started: false });
+        self.local = Some(Local { path, position: from, duration: 0.0, started: false, distant });
     }
 
     fn add_subs(&self, mpv: &Mpv, paths: &[String]) {
@@ -2632,6 +2716,7 @@ impl App {
             let _ = mpv.set("sid", "auto");
         }
         self.message("");
+        (self.rescue, self.connection) = (Rescue::default(), State::Plays);
         let _ = mpv.set("pause", "no");
         if let Err(e) = mpv.command(command) {
             self.message(&format!("Δεν άνοιξε: {e}"));
@@ -2747,6 +2832,10 @@ impl App {
         if let Some(text) = self.say.take() {
             self.message(&text);
         }
+        // Something from an address, of which nothing is remembered.
+        if self.now.is_none() && self.local.is_none() && self.airing.is_none() && mpv.get_bool("idle-active") == Some(false) {
+            self.watch_connection(mpv);
+        }
         let Some(mut now) = self.now.take() else { return };
         if now.started {
             // Stopped from outside, for example with the keyboard's stop key.
@@ -2754,9 +2843,10 @@ impl App {
                 self.now = Some(now);
                 return self.stopped();
             }
-            now.position = mpv.get_f64("time-pos").unwrap_or(now.position);
+            let state = self.watch_connection(mpv);
+            now.position = self.rescue.position();
             let paused = mpv.get_bool("pause").unwrap_or(false);
-            if mpv.get_bool("eof-reached") == Some(true) {
+            if state == State::Ended {
                 now.position = mpv.get_f64("duration").unwrap_or(now.position);
                 self.now = Some(now);
                 return self.ended(mpv);

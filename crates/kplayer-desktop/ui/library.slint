@@ -322,12 +322,23 @@ component Page inherits ScrollView {
             if Library.header.kind == HeaderKind.hero: HeroView { has-keyboard: head.here; room: root.visible-height; }
         }
         for row[r] in Library.rows: slot := Rectangle {
-            height: Sizes.height(row.kind, root.visible-width) + (row.title != "" ? Sizes.heading : 0px);
+            height: Sizes.height(row.kind, root.visible-width) + (row.title != "" ? Sizes.heading : 0px) + self.extra;
+            property <length> extra: row.kind == RowKind.files ? Math.max(names.preferred-height - Sizes.name-line, 0px) : 0px;
+            // Never seen: tells how high the names of files get, also while their line is far from the screen.
+            names := HorizontalLayout {
+                visible: false;
+                alignment: start;
+                for card in row.cards: Text {
+                    width: Sizes.width(row.kind, root.visible-width);
+                    text: row.kind == RowKind.files ? card.title : "";
+                    font-size: Sizes.name-font; wrap: word-wrap;
+                }
+            }
             property <bool> here: root.has-keyboard && Library.at-row == r;
             changed here => { if (self.here) { root.reveal(self.y, self.height); } }
             if self.y + self.height + root.content-y > -400px && self.y + root.content-y < root.visible-height + 400px: RowView {
                 x: 0; y: 0; width: parent.width; height: parent.height;
-                data: row; index: r; room: root.visible-width; has-keyboard: slot.here;
+                data: row; index: r; room: root.visible-width; extra: slot.extra; has-keyboard: slot.here;
                 opened(c) => { root.opened(r, c); }
             }
         }

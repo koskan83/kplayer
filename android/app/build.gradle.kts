@@ -32,8 +32,8 @@ android {
         applicationId = "app.kplayer"
         minSdk = lowest
         targetSdk = 36
-        versionCode = 16
-        versionName = "0.8.2"
+        versionCode = 17
+        versionName = "0.8.3"
         ndk { abiFilters += abis }
     }
 

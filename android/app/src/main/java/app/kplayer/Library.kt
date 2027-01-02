@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
@@ -109,7 +110,7 @@ private fun Heading(app: AppState, place: Place) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (app.pages.size > 1) IconButton({ app.back() }) { Glyph(R.drawable.back, "Πίσω") }
         if (place is Place.Of) {
-            Text(place.title, Modifier.weight(1f).padding(start = 4.dp), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(place.title, Modifier.weight(1f).padding(start = 4.dp), style = MaterialTheme.typography.titleLarge)
             if (app.pages.first().page?.views.orEmpty().any { it.id == place.id }) {
                 HideButton(app.lock, place.id in app.hiddenLibraries) { app.back(); app.toggleLibrary(place.id) }
             }
@@ -159,8 +160,10 @@ private fun PageView(app: AppState, page: Page, problems: List<String>) {
             }
             if (section.grid) items(if (folder) arranged(section.items, order, unseen) else section.items, { it.id }) { ItemCard(app, it, false, Modifier.remembered("${section.title} ${it.id}")) }
             else item(span = all) {
+                val width = if (section.wide) 208.dp else 116.dp
+                val room = roomFor(section.items.map { textsOf(it, section.wide) }, width)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(section.items) { ItemCard(app, it, section.wide, Modifier.remembered("${section.title} ${it.id}").width(if (section.wide) 208.dp else 116.dp)) }
+                    items(section.items) { ItemCard(app, it, section.wide, Modifier.remembered("${section.title} ${it.id}").width(width), room) }
                 }
             }
         }
@@ -169,12 +172,18 @@ private fun PageView(app: AppState, page: Page, problems: List<String>) {
 
 private typealias LazyGridItemSpanScopeAll = androidx.compose.foundation.lazy.grid.LazyGridItemSpanScope.() -> GridItemSpan
 
-@Composable
-fun ItemCard(app: AppState, item: Item, wide: Boolean, modifier: Modifier) {
+/** What is written below the picture of something from a server. */
+fun textsOf(item: Item, wide: Boolean): Pair<String, String> {
     val title = if (wide && item.series != null) item.series else item.title
     val about = if (wide && item.series != null) listOf(item.about, item.title).filter { it.isNotEmpty() }.joinToString(" · ") else item.about
     val seen = if (item.played) "✓ " else ""
-    Card(title, seen + about, wide, item.progress, modifier, { app.choose(item, wide) }) { place ->
+    return title to seen + about
+}
+
+@Composable
+fun ItemCard(app: AppState, item: Item, wide: Boolean, modifier: Modifier, room: Dp = 0.dp) {
+    val (title, about) = textsOf(item, wide)
+    Card(title, about, wide, item.progress, modifier, { app.choose(item, wide) }, room) { place ->
         ServerPicture(item, wide && !item.image, if (wide) 480 else 320, place, title)
     }
 }

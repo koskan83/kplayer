@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
@@ -100,13 +101,19 @@ private fun FolderLine(lock: Lock, text: String, hidden: Boolean, toggle: () -> 
         HideButton(lock, hidden, toggle)
     }
 
+/** What is written below the picture of a video. */
+fun textsOf(app: AppState, video: Video): Pair<String, String> {
+    val at = app.store.position(video.path)
+    return video.name.substringBeforeLast('.') to if (at > 0) "${clock(at)} από ${clock(video.seconds)}" else clock(video.seconds)
+}
+
 @Composable
-fun VideoCard(app: AppState, video: Video, folder: List<Video>, modifier: Modifier = Modifier) {
+fun VideoCard(app: AppState, video: Video, folder: List<Video>, modifier: Modifier = Modifier, room: Dp = 0.dp) {
     val context = LocalContext.current
     val at = app.store.position(video.path)
     val progress = if (video.seconds > 0) (at / video.seconds).toFloat().coerceIn(0f, 1f) else 0f
-    val about = if (at > 0) "${clock(at)} από ${clock(video.seconds)}" else clock(video.seconds)
-    Card(video.name.substringBeforeLast('.'), about, true, progress, modifier, { app.play(Watch.Local(video, folder)) }, whole = true) { place ->
+    val (title, about) = textsOf(app, video)
+    Card(title, about, true, progress, modifier, { app.play(Watch.Local(video, folder)) }, room) { place ->
         Picture("video ${video.uri}", place) {
             if (Build.VERSION.SDK_INT >= 29) context.contentResolver.loadThumbnail(video.uri, Size(480, 270), null).asImageBitmap()
             else @Suppress("DEPRECATION") MediaStore.Video.Thumbnails.getThumbnail(

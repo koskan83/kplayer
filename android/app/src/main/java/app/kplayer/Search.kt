@@ -10,6 +10,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -104,7 +105,10 @@ fun SearchView(app: AppState, search: Search) =
         if (search.nothing) item { Text("Δεν βρέθηκε τίποτα.") }
         if (search.videos.isNotEmpty()) {
             item { Title(Gadget.here.title) }
-            item { Line(search.videos) { (video, folder) -> VideoCard(app, video, folder, Modifier.width(208.dp)) } }
+            item {
+                val room = roomFor(search.videos.map { textsOf(app, it.first) }, 208.dp)
+                Line(search.videos) { (video, folder) -> VideoCard(app, video, folder, Modifier.width(208.dp), room) }
+            }
         }
         if (search.channels.isNotEmpty()) {
             item { Title("Τηλεόραση") }
@@ -118,7 +122,10 @@ fun SearchView(app: AppState, search: Search) =
         search.serverProblem?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
         for (section in search.servers) {
             item { Title(section.title) }
-            item { Line(section.items) { ItemCard(app, it, false, Modifier.width(116.dp)) } }
+            item {
+                val room = roomFor(section.items.map { textsOf(it, false) }, 116.dp)
+                Line(section.items) { ItemCard(app, it, false, Modifier.width(116.dp), room) }
+            }
         }
         for (site in Site.entries.filter { it in search.sites }) when (val answer = search.sites[site]) {
             null, Answer.Waiting -> item(site.name) { Pending(site.title) }
@@ -141,16 +148,22 @@ fun SearchView(app: AppState, search: Search) =
                         TextButton({ app.openSite(site, site.search(search.term)) }) { Text("Όλα") }
                     }
                     if (answer.items.isEmpty()) Text("Δεν βρέθηκε τίποτα.", color = Faint)
-                    else Line(answer.items) { found -> FoundCard(app, site, found) }
+                    else {
+                        val room = roomFor(answer.items.map { it.title to it.about }, widthFor(site))
+                        Line(answer.items) { found -> FoundCard(app, site, found, room) }
+                    }
                 }
             }
         }
     }
 
+/** Stremio has posters, the others landscape pictures. */
+private fun widthFor(site: Site) = if (site == Site.Stremio) 116.dp else 208.dp
+
 @Composable
-private fun FoundCard(app: AppState, site: Site, found: Found) {
+private fun FoundCard(app: AppState, site: Site, found: Found, room: Dp) {
     val wide = site != Site.Stremio
-    Card(found.title, found.about, wide, 0f, Modifier.width(if (wide) 208.dp else 116.dp), { app.openSite(site, found.url) }) { place ->
+    Card(found.title, found.about, wide, 0f, Modifier.width(widthFor(site)), { app.openSite(site, found.url) }, room) { place ->
         Picture(found.image ?: found.url, place, found.title) {
             found.image?.let(::download)?.let { decode(it, 480) }?.asImageBitmap()
         }

@@ -194,7 +194,7 @@ private fun FolderView(net: Network, store: Store, stop: Stop, fresh: Int, play:
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton({ net.back() }) { Glyph(R.drawable.back, "Πίσω") }
-            Text(netName(stop.address), Modifier.weight(1f).padding(start = 4.dp), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(netName(stop.address), Modifier.weight(1f).padding(start = 4.dp), style = MaterialTheme.typography.titleLarge)
         }
         val (inside, problem) = stop.inside to stop.problem
         when {
@@ -222,7 +222,7 @@ private fun FolderView(net: Network, store: Store, stop: Stop, fresh: Int, play:
                 items(inside.videos, { it.address }) { video ->
                     val at = remember(fresh, video) { store.position(video.address) }
                     val about = if (at > 0) "Συνέχεια από ${clock(at)}" else megabytes(video.size)
-                    Card(video.title, about, true, 0f, Modifier.remembered(video.address, inside.folders.isEmpty() && video == inside.videos.first()), { play(Watch.Network(stop.place, video, inside.videos)) }, whole = true) { place ->
+                    Card(video.title, about, true, 0f, Modifier.remembered(video.address, inside.folders.isEmpty() && video == inside.videos.first()), { play(Watch.Network(stop.place, video, inside.videos)) }) { place ->
                         Picture("network ${video.address} ${video.changed}", place, video.title) { Smb.picture(context, stop.place, video) }
                     }
                 }

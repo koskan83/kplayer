@@ -15,9 +15,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 val Ground = Color(0xFF0E1015)
@@ -58,9 +62,21 @@ fun ServerPicture(item: Item, backdrop: Boolean, width: Int, modifier: Modifier 
     Picture("$kind $width ${item.id}", modifier, title, load = load.takeIf { item.image || item.backdrop })
 }
 
-/** A picture with a title below and how far it has been watched. Names of files are shown `whole`: they are often alike but for their end. */
+/** Room for the texts of every card of a line that moves sideways: otherwise the page would jump as longer ones come into sight. */
 @Composable
-fun Card(title: String, about: String, wide: Boolean, progress: Float, modifier: Modifier, onClick: () -> Unit, whole: Boolean = false, picture: @Composable (Modifier) -> Unit) {
+fun roomFor(cards: List<Pair<String, String>>, width: Dp): Dp {
+    val (measurer, density) = rememberTextMeasurer(0) to LocalDensity.current
+    val (first, second) = MaterialTheme.typography.run { bodyMedium to bodySmall }
+    return remember(cards, width, density, first, second) {
+        val room = Constraints(maxWidth = with(density) { width.roundToPx() })
+        fun height(text: String, style: TextStyle) = measurer.measure(text, style, constraints = room).size.height
+        with(density) { (cards.distinct().maxOfOrNull { (title, about) -> height(title, first) + height(about, second) } ?: 0).toDp() }
+    }
+}
+
+/** A picture with a title below and how far it has been watched. The texts have at least this much `room`. */
+@Composable
+fun Card(title: String, about: String, wide: Boolean, progress: Float, modifier: Modifier, onClick: () -> Unit, room: Dp = 0.dp, picture: @Composable (Modifier) -> Unit) {
     Column(modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick)) {
         Box(Modifier.fillMaxWidth().aspectRatio(if (wide) 16 / 9f else 2 / 3f).clip(RoundedCornerShape(10.dp))) {
             picture(Modifier.fillMaxSize())
@@ -70,8 +86,10 @@ fun Card(title: String, about: String, wide: Boolean, progress: Float, modifier:
                 }
             }
         }
-        Text(title, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodyMedium, maxLines = if (whole) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
-        Text(about, Modifier.padding(bottom = 4.dp), color = Faint, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.padding(top = 6.dp, bottom = 4.dp).heightIn(min = room)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(about, color = Faint, style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
 

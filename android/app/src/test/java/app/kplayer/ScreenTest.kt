@@ -7,7 +7,11 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import dev.jdtech.mpv.MPVLib
@@ -106,6 +110,36 @@ class ScreenTest {
 
     @Test fun controlsFitSideways() { show(remote()); controlsFit(); picture("controls_landscape") }
     @Test @Config(qualifiers = PORTRAIT) fun controlsFitUpright() { show(remote()); controlsFit(); picture("controls_portrait") }
+
+    private val long = "My.Long.Series.Name.S01E01.The.First.Episode.Of.The.Season.2160p.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265-GROUP"
+
+    /** All of a long name is there, and the buttons still are too. */
+    private fun longTitleFits(how: String) {
+        val stage = remote()
+        stage.title = long
+        show(stage)
+        controlsFit()
+        val found = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        screen.onNodeWithText(long).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(found) }
+        assertTrue(found.single().lineCount > 1 && !found.single().hasVisualOverflow)
+        picture("title_$how")
+    }
+
+    @Test fun longTitleFitsSideways() = longTitleFits("landscape")
+    @Test @Config(qualifiers = PORTRAIT) fun longTitleFitsUpright() = longTitleFits("portrait")
+
+    @Test @Config(qualifiers = PORTRAIT) fun cardsOfALineAreAlike() {
+        val cards = listOf("Σύντομο" to "2020", "Μια ταινία με πολύ μεγάλο τίτλο που δεν χωράει σε μία γραμμή" to "2021", long to "")
+        screen.setContent { Look {
+            val room = roomFor(cards, 108.dp)
+            androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                for ((n, card) in cards.withIndex()) Card(card.first, card.second, false, 0f, Modifier.width(108.dp).testTag("card$n"), {}, room) { Picture("none $n", it, "") { null } }
+            }
+        } }
+        val heights = cards.indices.map { screen.onNodeWithTag("card$it").fetchSemanticsNode().size.height }
+        assertEquals("$heights", 1, heights.distinct().size)
+        picture("cards")
+    }
 
     @Test fun panelsSideways() = panels("landscape")
     @Test @Config(qualifiers = PORTRAIT) fun panelsUpright() = panels("portrait")

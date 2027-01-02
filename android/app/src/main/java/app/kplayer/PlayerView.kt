@@ -249,7 +249,7 @@ private fun Following(stage: Stage, next: Watch, alone: Boolean, modifier: Modif
     Surface(modifier.safeDrawingPadding().padding(24.dp).widthIn(max = 380.dp), color = Raised, shape = MaterialTheme.shapes.large) {
         Column(Modifier.padding(16.dp), Arrangement.spacedBy(8.dp)) {
             Text(if (called) "Επόμενο" else "Επόμενο σε $left", color = Accent, style = MaterialTheme.typography.labelLarge)
-            Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(title)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val focus = remember { FocusRequester() }
                 LaunchedEffect(next) { if (stage.hud.byKeys) focus.take() }

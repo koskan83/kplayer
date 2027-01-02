@@ -34,7 +34,7 @@ fun Controls(stage: Stage, dragged: Float?, drag: (Float?) -> Unit) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp, vertical = 4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(stage::leaveScreen) { Glyph(R.drawable.back, "Πίσω") }
-                Text(stage.title, Modifier.weight(1f).padding(horizontal = 4.dp), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(stage.title, Modifier.weight(1f).padding(horizontal = 4.dp), style = MaterialTheme.typography.titleMedium, maxLines = 6, overflow = TextOverflow.Ellipsis)
                 if (player == null) return@Row
                 if (hud.zoom.on) TextButton({ stage.zoom(Zoom()) }) { Text("Χωρίς ζουμ") }
                 if (stage.mayShrink) IconButton(stage::shrink) { Glyph(R.drawable.small_window, "Μικρό παράθυρο") }
